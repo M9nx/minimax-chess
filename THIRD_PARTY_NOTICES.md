@@ -94,4 +94,5 @@ SOFTWARE.
 ## Data and references
 
 - Test data: WAC (from jdart1/arasan-chess, tests/wacnew.epd) and quiet-labeled.epd (from KierenP/ChessTrainingSets, origin Zurichess) are downloaded by scripts/fetch_test_data.py into tests/data/ and are not committed or redistributed. Lichess puzzles are CC0 and are also downloaded rather than committed.
-- Piece-square tables (Simplified Evaluation Function and PeSTO) and perft node counts come from the Chess Programming Wiki and are credited in the README. The sources of every file in tests/data/ are listed in tests/data/README.md.
+- PeSTO piece-square tables by Ronald Friederich, via the Chess Programming Wiki (content licensed CC BY-SA 3.0): https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function (used in minimax_chess/ai/pst.py).
+- Simplified Evaluation Function tables and perft node counts come from the Chess Programming Wiki and are credited in the README. The sources of every file in tests/data/ are listed in tests/data/README.md.
