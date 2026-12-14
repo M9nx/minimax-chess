@@ -9,6 +9,8 @@ from minimax_chess.core.types import Move, State
 
 
 class Command(Enum):
+    """A request that is not a move."""
+
     UNDO = "undo"
     RESIGN = "resign"
     QUIT = "quit"
