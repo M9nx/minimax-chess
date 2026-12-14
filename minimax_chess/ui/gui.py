@@ -2,11 +2,18 @@
 # The GUI is a thin front end: the session runs in a worker thread, GuiView sends its updates to the
 # pygame main loop through a queue, and a second queue carries the player's clicks and keys back as text
 # (for example "e2e4") through the HumanPlayer's input_fn. The GUI only highlights what game.actions returns.
+# Pieces are Unicode glyphs from a system font (letters if the font lacks them) and every sound is
+# synthesised here from sine waves and noise, so the repository holds no image, font or audio file.
 from __future__ import annotations
 
 import argparse
+import math
 import queue
+import random
 import threading
+import time
+from array import array
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -16,76 +23,278 @@ from minimax_chess.ai.levels import EASY, HARD, MEDIUM, Level
 from minimax_chess.ai.search import SearchResult
 from minimax_chess.app.session import GameSession, Mode, make_players
 from minimax_chess.core.game import ChessGame
-from minimax_chess.core.types import BLACK, EMPTY, FILES, WHITE, Color, Move, MoveFlag, Outcome, State
+from minimax_chess.core.types import (
+    BLACK,
+    BLACK_PIECES,
+    EMPTY,
+    FILES,
+    WHITE,
+    WHITE_PIECES,
+    Color,
+    Move,
+    MoveFlag,
+    Outcome,
+    State,
+)
+from minimax_chess.players.ai_player import AIPlayer
 from minimax_chess.ui.cli import outcome_text
 
-SQ: Final[int] = 80                     # square size in pixels
-BX: Final[int] = 28                     # board left edge (room for the rank labels)
-BY: Final[int] = 8                      # board top edge
-WIDTH: Final[int] = BX + 8 * SQ + 8
-HEIGHT: Final[int] = BY + 8 * SQ + 24 + 84   # board, file labels, info panel
-FPS: Final[int] = 30
+Rgb = tuple[int, int, int]
 
-LIGHT: Final[tuple[int, int, int]] = (238, 238, 210)
-DARK: Final[tuple[int, int, int]] = (118, 150, 86)
-LAST_MOVE: Final[tuple[int, int, int]] = (246, 246, 105)
-SELECTED: Final[tuple[int, int, int]] = (255, 200, 60)
-TARGET: Final[tuple[int, int, int]] = (60, 60, 60)
-PANEL: Final[tuple[int, int, int]] = (40, 40, 44)
-TEXT: Final[tuple[int, int, int]] = (235, 235, 235)
-DIM: Final[tuple[int, int, int]] = (170, 170, 175)
-BUTTON: Final[tuple[int, int, int]] = (70, 90, 130)
-BUTTON_HOVER: Final[tuple[int, int, int]] = (95, 120, 170)
+# ---- layout ---------------------------------------------------------------------------------------------
+SQ: Final[int] = 72                                  # square size in pixels
+BAR_H: Final[int] = 40                               # height of a player bar
+BOARD_X: Final[int] = 24
+BOARD_Y: Final[int] = 54
+BOTTOM_Y: Final[int] = BOARD_Y + 8 * SQ + 6          # top edge of the bottom player bar
+TOP_Y: Final[int] = BOARD_Y - 6 - BAR_H              # top edge of the top player bar
+PANEL_X: Final[int] = BOARD_X + 8 * SQ + 24
+PANEL_W: Final[int] = 300
+WIDTH: Final[int] = PANEL_X + PANEL_W + 24
+HEIGHT: Final[int] = BOTTOM_Y + BAR_H + 14
+FPS: Final[int] = 60
+SLIDE_SECONDS: Final[float] = 0.16
 
+MOVES_RECT: Final[pygame.Rect] = pygame.Rect(PANEL_X, 68, PANEL_W, 360)
+STATUS_RECT: Final[pygame.Rect] = pygame.Rect(PANEL_X, 436, PANEL_W, 104)
+BTN_UNDO: Final[pygame.Rect] = pygame.Rect(PANEL_X, 552, 146, 44)
+BTN_RESIGN: Final[pygame.Rect] = pygame.Rect(PANEL_X + 154, 552, 146, 44)
+BTN_NEW: Final[pygame.Rect] = pygame.Rect(PANEL_X, 604, 146, 44)
+BTN_SOUND: Final[pygame.Rect] = pygame.Rect(PANEL_X + 154, 604, 146, 44)
+
+# ---- colours (a dark page with a green board) --------------------------------------------------------------
+BG: Final[Rgb] = (49, 46, 43)
+PANEL: Final[Rgb] = (38, 37, 34)
+LIGHT: Final[Rgb] = (238, 238, 210)
+DARK: Final[Rgb] = (118, 150, 86)
+TEXT: Final[Rgb] = (255, 255, 255)
+DIM: Final[Rgb] = (160, 158, 154)
+GREEN: Final[Rgb] = (129, 182, 76)
+GREEN_EDGE: Final[Rgb] = (69, 117, 37)
+GREY: Final[Rgb] = (68, 66, 62)
+GREY_HOVER: Final[Rgb] = (86, 84, 79)
+RED: Final[Rgb] = (214, 69, 65)
+
+# ---- pieces ------------------------------------------------------------------------------------------------
 GLYPHS: Final[str] = "♟♞♝♜♛♚"           # the solid glyphs, in pawn, knight, bishop, rook, queen, king order
 PIECE_ORDER: Final[str] = "pnbrqk"       # the same order as GLYPHS (lowercase letters)
+START_COUNTS: Final[dict[str, int]] = dict(zip(PIECE_ORDER, (8, 2, 2, 2, 1, 1)))
+POINTS: Final[dict[str, int]] = dict(zip(PIECE_ORDER, (1, 3, 3, 5, 9, 0)))
 PROMOTION_KEYS: Final[dict[int, str]] = {pygame.K_q: "q", pygame.K_r: "r", pygame.K_b: "b", pygame.K_n: "n"}
+PROMOTION_ORDER: Final[str] = "qrbn"
 FONT_NAMES: Final[str] = "dejavusans,notosanssymbols2,segoeuisymbol,applesymbols,freeserif,arial"
+
+
+class _Stop(Exception):
+    """Raised inside the worker thread when the window has left the game, so the old session ends."""
 
 
 class GuiView:
     """A View that pushes updates to the pygame thread through a queue."""
 
-    def __init__(self, events: queue.Queue) -> None:
+    def __init__(self, events: queue.Queue, stop: threading.Event | None = None) -> None:  # type: ignore[type-arg]
         """Create a view that puts ("state" | "message" | "search" | "outcome", ...) tuples on events."""
         self._events = events
+        self._stop = stop
+
+    def _put(self, event: tuple) -> None:  # type: ignore[type-arg]
+        """Queue an event, or end the worker thread if the game was abandoned."""
+        if self._stop is not None and self._stop.is_set():
+            raise _Stop
+        self._events.put(event)
 
     def show_state(self, game: ChessGame, state: State, last_move: Move | None) -> None:
         """Queue the new position and the move that led to it."""
-        self._events.put(("state", state, last_move))
+        self._put(("state", state, last_move))
 
     def show_message(self, text: str) -> None:
         """Queue a message for the info panel."""
-        self._events.put(("message", text))
+        self._put(("message", text))
 
     def show_search_info(self, player_name: str, info: SearchResult) -> None:
         """Queue what the AI searched."""
-        self._events.put(("search", player_name, info))
+        self._put(("search", player_name, info))
 
     def show_outcome(self, outcome: Outcome) -> None:
         """Queue how the game ended."""
-        self._events.put(("outcome", outcome))
+        self._put(("outcome", outcome))
 
 
-def piece_fonts() -> tuple[pygame.font.Font, bool]:
-    """Return a font for the pieces and True if it has every chess glyph (False means draw letters)."""
-    font = pygame.font.SysFont(FONT_NAMES, int(SQ * 0.78))
-    has_glyphs = all(m is not None for m in font.metrics(GLYPHS))
-    return font, has_glyphs
+# ---- sounds ------------------------------------------------------------------------------------------------
+RATE: Final[int] = 44100
 
 
-def _button(screen: pygame.Surface, font: pygame.font.Font, rect: pygame.Rect, label: str) -> None:
-    """Draw one menu button, lit when the mouse is over it."""
-    hover = rect.collidepoint(pygame.mouse.get_pos())
-    pygame.draw.rect(screen, BUTTON_HOVER if hover else BUTTON, rect, border_radius=8)
-    text = font.render(label, True, TEXT)
-    screen.blit(text, text.get_rect(center=rect.center))
+def _thud(freq: float, seconds: float, decay: float, click: float, rng: random.Random) -> list[float]:
+    """Return a short wooden knock: a decaying low tone plus a burst of noise at the start."""
+    out = []
+    for i in range(int(RATE * seconds)):
+        t = i / RATE
+        body = math.sin(2 * math.pi * freq * t) + 0.5 * math.sin(math.pi * freq * t)
+        out.append(0.55 * body * math.exp(-t * decay) + click * (rng.random() * 2 - 1) * math.exp(-t * 500))
+    return out
 
 
-def _choose(screen: pygame.Surface, clock: pygame.time.Clock, title: str, labels: list[str]) -> int | None:
+def _bell(freq: float, seconds: float, decay: float, gain: float = 0.35) -> list[float]:
+    """Return a soft ringing tone."""
+    return [gain * math.sin(2 * math.pi * freq * (i / RATE)) * math.exp(-(i / RATE) * decay)
+            for i in range(int(RATE * seconds))]
+
+
+def _mix(*parts: tuple[float, list[float]]) -> list[float]:
+    """Return the parts (start time in seconds, samples) added together on one timeline."""
+    length = max(int(start * RATE) + len(wave) for start, wave in parts)
+    out = [0.0] * length
+    for start, wave in parts:
+        offset = int(start * RATE)
+        for i, v in enumerate(wave):
+            out[offset + i] += v
+    return out
+
+
+def _to_sound(wave: list[float], volume: float = 0.8) -> pygame.mixer.Sound:
+    """Return a mixer Sound (16-bit mono) made from float samples."""
+    data = array("h", (int(max(-1.0, min(1.0, v * volume)) * 32767) for v in wave))
+    return pygame.mixer.Sound(buffer=data.tobytes())
+
+
+def _synthesise() -> dict[str, pygame.mixer.Sound]:
+    """Return every effect by name: move, capture, castle, check, promote, end and start."""
+    rng = random.Random(7)
+    move = _thud(190, 0.14, 38, 0.30, rng)
+    capture = _mix((0.0, _thud(150, 0.2, 26, 0.65, rng)), (0.0, _thud(300, 0.12, 60, 0.3, rng)))
+    return {
+        "move": _to_sound(move),
+        "capture": _to_sound(capture, 0.9),
+        "castle": _to_sound(_mix((0.0, move), (0.11, _thud(210, 0.14, 38, 0.3, rng)))),
+        "check": _to_sound(_mix((0.0, move), (0.02, _bell(1320, 0.3, 14)), (0.12, _bell(990, 0.35, 12)))),
+        "promote": _to_sound(_mix((0.0, _bell(523, 0.25, 10)), (0.08, _bell(659, 0.25, 10)),
+                                  (0.16, _bell(784, 0.4, 8)))),
+        "end": _to_sound(_mix((0.0, _bell(523, 0.5, 5)), (0.0, _bell(659, 0.5, 5)), (0.0, _bell(784, 0.7, 4)),
+                              (0.0, _thud(120, 0.3, 14, 0.2, rng)))),
+        "start": _to_sound(_mix((0.0, _bell(392, 0.3, 9)), (0.12, _bell(587, 0.5, 7)))),
+    }
+
+
+class Sounds:
+    """Synthesised sound effects; silent when no audio device is available."""
+
+    def __init__(self) -> None:
+        """Open the mixer in mono and build the effects (no files are read)."""
+        self.enabled = True
+        self._bank: dict[str, pygame.mixer.Sound] = {}
+        try:
+            pygame.mixer.quit()
+            pygame.mixer.init(frequency=RATE, size=-16, channels=1)
+            self._bank = _synthesise()
+        except pygame.error:
+            self._bank = {}
+
+    def play(self, name: str) -> None:
+        """Play one effect if sound is on and available."""
+        if self.enabled and name in self._bank:
+            self._bank[name].play()
+
+    def toggle(self) -> bool:
+        """Switch sound on or off and return the new state."""
+        self.enabled = not self.enabled
+        return self.enabled
+
+
+def sound_for(game: ChessGame, state: State, move: Move | None) -> str:
+    """Return the name of the effect for a move that led to state."""
+    if move is None:
+        return "move"
+    if game.in_check(state):
+        return "check"
+    if move.flag in (MoveFlag.CASTLE_KING, MoveFlag.CASTLE_QUEEN):
+        return "castle"
+    if move.promotion is not None:
+        return "promote"
+    if move.flag is MoveFlag.CAPTURE or move.flag is MoveFlag.EN_PASSANT:
+        return "capture"
+    return "move"
+
+
+# ---- drawing helpers -----------------------------------------------------------------------------------------
+@dataclass
+class _Fonts:
+    """Every font the window uses."""
+    piece: pygame.font.Font
+    small_piece: pygame.font.Font
+    has_glyphs: bool
+    title: pygame.font.Font
+    ui: pygame.font.Font
+    bold: pygame.font.Font
+    coord: pygame.font.Font
+    small: pygame.font.Font
+
+
+def _load_fonts() -> _Fonts:
+    """Load the fonts and test whether the piece font has the chess glyphs."""
+    piece = pygame.font.SysFont(FONT_NAMES, int(SQ * 0.8))
+    has = all(m is not None for m in piece.metrics(GLYPHS))
+
+    def font(size: int, bold: bool = False) -> pygame.font.Font:
+        return pygame.font.SysFont(FONT_NAMES, size, bold=bold)
+
+    return _Fonts(piece, font(24), has, font(40, True), font(18), font(20, True), font(14, True), font(15))
+
+
+def _piece_surface(font: pygame.font.Font, glyphs: bool, piece: str) -> pygame.Surface:
+    """Return one piece as a surface: a solid glyph (or letter) with a contrasting outline."""
+    white = piece.isupper()
+    face, rim = ((252, 252, 252), (25, 25, 25)) if white else ((28, 28, 28), (235, 235, 235))
+    symbol = GLYPHS[PIECE_ORDER.index(piece.lower())] if glyphs else piece.upper()
+    body = font.render(symbol, True, face)
+    outline = font.render(symbol, True, rim)
+    pad = 3
+    surf = pygame.Surface((body.get_width() + 2 * pad, body.get_height() + 2 * pad), pygame.SRCALPHA)
+    for dx in (-2, 0, 2):
+        for dy in (-2, 0, 2):
+            if dx or dy:
+                surf.blit(outline, (pad + dx, pad + dy))
+    surf.blit(body, (pad, pad))
+    return surf
+
+
+def _piece_sets(fonts: _Fonts) -> tuple[dict[str, pygame.Surface], dict[str, pygame.Surface]]:
+    """Return the large and the small surface of every piece letter."""
+    letters = WHITE_PIECES + BLACK_PIECES
+    big = {p: _piece_surface(fonts.piece, fonts.has_glyphs, p) for p in letters}
+    small = {p: _piece_surface(fonts.small_piece, fonts.has_glyphs, p) for p in letters}
+    return big, small
+
+
+def _text(screen: pygame.Surface, font: pygame.font.Font, text: str, colour: Rgb, pos: tuple[int, int],
+          center: bool = False, width: int | None = None) -> None:
+    """Draw one line of text at pos (its top-left corner, or its middle if center), cut with ... to fit width."""
+    if width is not None and font.size(text)[0] > width:
+        while text and font.size(text + "...")[0] > width:
+            text = text[:-1]
+        text += "..."
+    surf = font.render(text, True, colour)
+    screen.blit(surf, surf.get_rect(center=pos) if center else pos)
+
+
+def _button(screen: pygame.Surface, font: pygame.font.Font, rect: pygame.Rect, label: str, enabled: bool = True,
+            primary: bool = False) -> None:
+    """Draw a rounded button with a darker lower edge; lit under the mouse, dim when disabled."""
+    hover = enabled and rect.collidepoint(pygame.mouse.get_pos())
+    base = GREEN if primary else GREY
+    edge = GREEN_EDGE if primary else PANEL
+    face = (150, 205, 95) if primary and hover else GREY_HOVER if hover else base
+    if not enabled:
+        face, edge = (58, 56, 52), (44, 43, 40)
+    pygame.draw.rect(screen, edge, rect.move(0, 3), border_radius=8)
+    pygame.draw.rect(screen, face, rect, border_radius=8)
+    _text(screen, font, label, TEXT if enabled else (110, 108, 104), rect.center, center=True)
+
+
+# ---- menu --------------------------------------------------------------------------------------------------
+def _choose(screen: pygame.Surface, clock: pygame.time.Clock, fonts: _Fonts, title: str,
+            labels: list[str]) -> int | None:
     """Show one menu page and return the index of the clicked button, or None if the window was closed."""
-    big, font = pygame.font.SysFont(FONT_NAMES, 40), pygame.font.SysFont(FONT_NAMES, 26)
-    rects = [pygame.Rect(WIDTH // 2 - 160, 220 + i * 70, 320, 52) for i in range(len(labels))]
+    rects = [pygame.Rect(WIDTH // 2 - 190, 250 + i * 72, 380, 56) for i in range(len(labels))]
     while True:
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE):
@@ -94,52 +303,60 @@ def _choose(screen: pygame.Surface, clock: pygame.time.Clock, title: str, labels
                 for i, r in enumerate(rects):
                     if r.collidepoint(ev.pos):
                         return i
-        screen.fill(PANEL)
-        head = big.render("Chess AI", True, TEXT)
-        screen.blit(head, head.get_rect(center=(WIDTH // 2, 100)))
-        sub = font.render(title, True, DIM)
-        screen.blit(sub, sub.get_rect(center=(WIDTH // 2, 170)))
-        for r, label in zip(rects, labels):
-            _button(screen, font, r, label)
+        screen.fill(BG)
+        _text(screen, fonts.title, "♞" if fonts.has_glyphs else "Chess", GREEN, (WIDTH // 2, 80), center=True)
+        _text(screen, fonts.title, "Chess AI", TEXT, (WIDTH // 2, 140), center=True)
+        _text(screen, fonts.bold, title, DIM, (WIDTH // 2, 205), center=True)
+        for i, (r, label) in enumerate(zip(rects, labels)):
+            _button(screen, fonts.bold, r, label, primary=i == 0)
         pygame.display.flip()
         clock.tick(FPS)
 
 
-def _menu(screen: pygame.Surface, clock: pygame.time.Clock) -> tuple[Mode, Level, Color] | None:
+def _menu(screen: pygame.Surface, clock: pygame.time.Clock, fonts: _Fonts) -> tuple[Mode, Level, Color] | None:
     """Ask for the mode, the level and the colour (only the pages that apply); None if the window was closed."""
-    mode_i = _choose(screen, clock, "Choose a mode", ["Human vs AI", "AI vs AI", "Human vs Human"])
+    mode_i = _choose(screen, clock, fonts, "Choose a mode", ["Human vs AI", "AI vs AI", "Human vs Human"])
     if mode_i is None:
         return None
     mode = Mode(mode_i + 1)
     level = EASY
     if mode is not Mode.HUMAN_VS_HUMAN:
-        level_i = _choose(screen, clock, "Choose a level", ["Easy", "Medium", "Hard"])
+        level_i = _choose(screen, clock, fonts, "Choose a level", ["Easy", "Medium", "Hard"])
         if level_i is None:
             return None
         level = (EASY, MEDIUM, HARD)[level_i]
     color = WHITE
     if mode is Mode.HUMAN_VS_AI:
-        color_i = _choose(screen, clock, "Play as", ["White", "Black"])
+        color_i = _choose(screen, clock, fonts, "Play as", ["White", "Black"])
         if color_i is None:
             return None
         color = WHITE if color_i == 0 else BLACK
     return mode, level, color
 
 
+# ---- what the main thread knows about the game ------------------------------------------------------------------
 @dataclass
 class _Board:
-    """What the main thread knows about the game: the latest state and the player's selection."""
+    """The latest state, the move list, the player's selection and the slide animation."""
     game: ChessGame
     flip: bool
     verbose: bool
+    names: tuple[str, str]                      # (White's name, Black's name)
     state: State
+    states: list[State] = field(default_factory=list)
+    moves: list[str] = field(default_factory=list)
     last_move: Move | None = None
     outcome: Outcome | None = None
     info: str = ""
+    stats: str = ""
     message: str = ""
     selected: int | None = None
-    pending: tuple[int, int] | None = None          # a pawn move waiting for its promotion piece
+    pending: tuple[int, int] | None = None      # a pawn move waiting for its promotion piece
     legal: list[Move] = field(default_factory=list)
+    sounds: list[str] = field(default_factory=list)
+    anim: tuple[int, int, str, float] | None = None   # (from square, to square, piece, start time)
+    captured: dict[Color, list[str]] = field(default_factory=lambda: {WHITE: [], BLACK: []})
+    lead: int = 0                               # material points White is ahead (negative: Black is ahead)
 
     def targets(self) -> list[Move]:
         """Return the legal moves of the selected piece."""
@@ -149,24 +366,61 @@ class _Board:
         """Take one event from the worker thread into the display state."""
         kind = event[0]
         if kind == "state":
-            self.state, self.last_move = event[1], event[2]
-            self.legal = self.game.actions(self.state)
-            self.selected = self.pending = None
-            self.message = ""
+            self._new_state(event[1], event[2])
         elif kind == "message":
             self.message = event[1]
         elif kind == "search":
             name, result = event[1], event[2]
             move = self.game.move_to_uci(result.move) if result.move is not None else "-"
             self.info = f"{name} played {move}"
-            if self.verbose:
-                self.info += f"  (depth {result.depth}, {result.nodes:,} nodes, {result.elapsed:.1f} s)"
+            self.stats = f"depth {result.depth}, {result.nodes:,} nodes, {result.elapsed:.1f} s" if self.verbose else ""
         elif kind == "outcome":
             self.outcome = event[1]
+            self.sounds = ["end"]  # the end sound replaces the move sound of the last move
+
+    def _new_state(self, new: State, move: Move | None) -> None:
+        """Record a new position: a move was played, or the session went back (undo)."""
+        undone = new in self.states
+        if undone:
+            idx = self.states.index(new)
+            del self.states[idx + 1:]
+            del self.moves[idx:]
+            self.anim = None
+            self.outcome = None
+        else:
+            if move is not None:
+                self.moves.append(self.game.move_to_uci(move))
+                moving = self.state.board[move.from_sq]
+                self.anim = (move.from_sq, move.to_sq, moving, time.monotonic())
+            self.states.append(new)
+        if undone or len(self.states) > 1:  # the starting position itself makes no sound
+            self.sounds.append(sound_for(self.game, new, move))
+        self.state, self.last_move = new, (move if not undone else None)
+        self.legal = self.game.actions(new)
+        self.selected = self.pending = None
+        self.message = ""
+        self._count_material()
+
+    def _count_material(self) -> None:
+        """Work out which pieces each side has captured and who leads in material points."""
+        present = {p: 0 for p in WHITE_PIECES + BLACK_PIECES}
+        for p in self.state.board:
+            if p != EMPTY:
+                present[p] += 1
+        self.captured = {WHITE: [], BLACK: []}
+        lead = 0
+        for kind, white_p, black_p in zip(PIECE_ORDER, WHITE_PIECES, BLACK_PIECES):
+            lead += POINTS[kind] * (present[white_p] - present[black_p])
+            self.captured[WHITE] += [black_p] * max(0, START_COUNTS[kind] - present[black_p])
+            self.captured[BLACK] += [white_p] * max(0, START_COUNTS[kind] - present[white_p])
+        for side in (WHITE, BLACK):
+            self.captured[side] = sorted((p for p in self.captured[side] if p.lower() != "k"),
+                                         key=lambda p: -POINTS[p.lower()])
+        self.lead = lead
 
     def square_at(self, pos: tuple[int, int]) -> int | None:
         """Return the square under a pixel position, or None if it is outside the board."""
-        x, y = pos[0] - BX, pos[1] - BY
+        x, y = pos[0] - BOARD_X, pos[1] - BOARD_Y
         if not (0 <= x < 8 * SQ and 0 <= y < 8 * SQ):
             return None
         col, row = x // SQ, y // SQ
@@ -177,69 +431,185 @@ class _Board:
         """Return the pixel rectangle of a square."""
         file, rank = sq % 8, sq // 8
         col, row = (7 - file, rank) if self.flip else (file, 7 - rank)
-        return pygame.Rect(BX + col * SQ, BY + row * SQ, SQ, SQ)
+        return pygame.Rect(BOARD_X + col * SQ, BOARD_Y + row * SQ, SQ, SQ)
+
+    def promotion_choices(self) -> list[tuple[str, pygame.Rect]]:
+        """Return the four promotion pieces with their rectangles, stacked from the destination square inward."""
+        if self.pending is None:
+            return []
+        dst = self.square_rect(self.pending[1])
+        step = SQ if dst.y == BOARD_Y else -SQ
+        return [(p, pygame.Rect(dst.x, dst.y + i * step, SQ, SQ)) for i, p in enumerate(PROMOTION_ORDER)]
+
+    def thinking(self, waiting: bool) -> bool:
+        """Return True while the engine is choosing a move."""
+        return not waiting and self.outcome is None
 
 
-def _draw_piece(screen: pygame.Surface, font: pygame.font.Font, glyphs: bool, piece: str, rect: pygame.Rect) -> None:
-    """Draw one piece: a solid glyph (white pieces get a light fill and a dark outline) or a letter."""
-    white = piece.isupper()
-    face = (252, 252, 252) if white else (20, 20, 20)
-    rim = (20, 20, 20) if white else (230, 230, 230)
-    symbol = GLYPHS[PIECE_ORDER.index(piece.lower())] if glyphs else piece.upper()
-    for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2), (-2, -2), (2, 2), (-2, 2), (2, -2)):
-        shadow = font.render(symbol, True, rim)
-        screen.blit(shadow, shadow.get_rect(center=(rect.centerx + dx, rect.centery + dy)))
-    text = font.render(symbol, True, face)
-    screen.blit(text, text.get_rect(center=rect.center))
+def _overlay(screen: pygame.Surface, rect: pygame.Rect, colour: tuple[int, int, int, int]) -> None:
+    """Blend a translucent colour over a rectangle."""
+    layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+    layer.fill(colour)
+    screen.blit(layer, rect.topleft)
 
 
-def _draw(screen: pygame.Surface, b: _Board, fonts: tuple[pygame.font.Font, bool], small: pygame.font.Font,
-          waiting: bool) -> None:
-    """Draw the whole window: board, highlights, labels and the info panel."""
-    font, glyphs = fonts
-    screen.fill(PANEL)
+def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str, pygame.Surface],
+                waiting: bool) -> None:
+    """Draw the squares, highlights, coordinates, pieces, move hints, the sliding piece and the promotion picker."""
+    now = time.monotonic()
+    hover = b.square_at(pygame.mouse.get_pos())
+    in_check = b.game.in_check(b.state)
+    king_sq = b.state.king_squares[b.state.turn]
     for sq in range(64):
         rect = b.square_rect(sq)
-        pygame.draw.rect(screen, LIGHT if (sq % 8 + sq // 8) % 2 == 1 else DARK, rect)
+        light = (sq % 8 + sq // 8) % 2 == 1
+        pygame.draw.rect(screen, LIGHT if light else DARK, rect)
         if b.last_move is not None and sq in (b.last_move.from_sq, b.last_move.to_sq):
-            pygame.draw.rect(screen, LAST_MOVE, rect)
+            _overlay(screen, rect, (255, 255, 51, 120))
         if sq == b.selected:
-            pygame.draw.rect(screen, SELECTED, rect)
+            _overlay(screen, rect, (255, 255, 51, 170))
+        if in_check and sq == king_sq:
+            glow = pygame.Surface(rect.size, pygame.SRCALPHA)
+            pygame.draw.circle(glow, (*RED, 210), (SQ // 2, SQ // 2), SQ // 2 - 3)
+            screen.blit(glow, rect.topleft)
+        file, rank = sq % 8, sq // 8
+        edge_file = 7 if b.flip else 0
+        edge_rank = 7 if b.flip else 0
+        ink = DARK if light else LIGHT
+        if file == edge_file:
+            _text(screen, fonts.coord, str(rank + 1), ink, (rect.x + 4, rect.y + 3))
+        if rank == edge_rank:
+            label = fonts.coord.render(FILES[file], True, ink)
+            screen.blit(label, (rect.right - label.get_width() - 4, rect.bottom - label.get_height() - 3))
+    if waiting and hover is not None and b.outcome is None:
+        pygame.draw.rect(screen, (255, 255, 255), b.square_rect(hover), 3)
+    sliding = b.anim
+    if sliding is not None and now - sliding[3] >= SLIDE_SECONDS:
+        sliding = b.anim = None
     for sq in range(64):
         piece = b.state.board[sq]
-        if piece != EMPTY:
-            _draw_piece(screen, font, glyphs, piece, b.square_rect(sq))
+        if piece == EMPTY or (sliding is not None and sq == sliding[1]):
+            continue
+        surf = big[piece]
+        screen.blit(surf, surf.get_rect(center=b.square_rect(sq).center))
     for m in b.targets():
         rect = b.square_rect(m.to_sq)
+        layer = pygame.Surface(rect.size, pygame.SRCALPHA)
         if b.state.board[m.to_sq] != EMPTY or m.flag is MoveFlag.EN_PASSANT:
-            pygame.draw.circle(screen, TARGET, rect.center, SQ // 2 - 4, 4)
+            pygame.draw.circle(layer, (0, 0, 0, 55), (SQ // 2, SQ // 2), SQ // 2 - 1, 7)
         else:
-            pygame.draw.circle(screen, TARGET, rect.center, 10)
-    for i in range(8):  # labels follow the flip
-        rank, file = (i if b.flip else 7 - i), (7 - i if b.flip else i)
-        screen.blit(small.render(str(rank + 1), True, DIM), (8, BY + i * SQ + SQ // 2 - 8))
-        label = small.render(FILES[file], True, DIM)
-        screen.blit(label, (BX + i * SQ + SQ // 2 - label.get_width() // 2, BY + 8 * SQ + 2))
-    y = BY + 8 * SQ + 28
+            pygame.draw.circle(layer, (0, 0, 0, 55), (SQ // 2, SQ // 2), SQ // 7)
+        screen.blit(layer, rect.topleft)
+    if sliding is not None:
+        src, dst, piece, t0 = sliding
+        p = min(1.0, (now - t0) / SLIDE_SECONDS)
+        p = 1 - (1 - p) ** 2  # ease out
+        a, c = b.square_rect(src).center, b.square_rect(dst).center
+        surf = big[piece]
+        screen.blit(surf, surf.get_rect(center=(a[0] + (c[0] - a[0]) * p, a[1] + (c[1] - a[1]) * p)))
+    choices = b.promotion_choices()
+    if choices:
+        _overlay(screen, pygame.Rect(BOARD_X, BOARD_Y, 8 * SQ, 8 * SQ), (0, 0, 0, 110))
+        white = b.state.turn is WHITE
+        for p, rect in choices:
+            hot = rect.collidepoint(pygame.mouse.get_pos())
+            pygame.draw.rect(screen, (255, 255, 255) if hot else (232, 232, 228), rect, border_radius=6)
+            piece = p.upper() if white else p
+            screen.blit(big[piece], big[piece].get_rect(center=rect.center))
+
+
+def _draw_bar(screen: pygame.Surface, b: _Board, fonts: _Fonts, small: dict[str, pygame.Surface], side: Color,
+              y: int, waiting: bool) -> None:
+    """Draw one player bar: avatar, name, captured pieces, material lead and whose turn it is."""
+    avatar = pygame.Rect(BOARD_X, y + 2, BAR_H - 4, BAR_H - 4)
+    pygame.draw.rect(screen, (240, 240, 236) if side is WHITE else (60, 58, 54), avatar, border_radius=5)
+    if fonts.has_glyphs:
+        glyph = small["K" if side is WHITE else "k"]
+        screen.blit(glyph, glyph.get_rect(center=avatar.center))
+    name = b.names[0 if side is WHITE else 1]
+    to_move = b.outcome is None and b.state.turn is side
+    _text(screen, fonts.bold, name, TEXT, (avatar.right + 10, y + 1))
+    if to_move:
+        label = "thinking" + "." * (int(time.monotonic() * 2) % 4) if b.thinking(waiting) else "to move"
+        pygame.draw.circle(screen, GREEN, (avatar.right + 16, y + BAR_H - 11), 5)
+        _text(screen, fonts.small, label, DIM, (avatar.right + 28, y + BAR_H - 20))
+    x = BOARD_X + 8 * SQ - 10
+    lead = b.lead if side is WHITE else -b.lead
+    if lead > 0:
+        text = fonts.small.render(f"+{lead}", True, DIM)
+        x -= text.get_width()
+        screen.blit(text, (x, y + BAR_H // 2 - text.get_height() // 2))
+        x -= 8
+    pieces = b.captured[side]
+    x -= 14 * len(pieces) + 8
+    for i, p in enumerate(pieces):
+        glyph = small[p]
+        screen.blit(glyph, (x + i * 14, y + BAR_H // 2 - glyph.get_height() // 2))
+
+
+def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, waiting: bool, sound_on: bool) -> None:
+    """Draw the right-hand panel: title, move list, status text and the buttons."""
+    _text(screen, fonts.bold, title, TEXT, (PANEL_X, 14), width=PANEL_W)
+    _text(screen, fonts.coord, "U undo  ·  R resign  ·  M sound", DIM, (PANEL_X, 42), width=PANEL_W)
+    pygame.draw.rect(screen, PANEL, MOVES_RECT, border_radius=8)
+    _text(screen, fonts.bold, "Moves", DIM, (MOVES_RECT.x + 14, MOVES_RECT.y + 8))
+    row_h = 26
+    rows = (len(b.moves) + 1) // 2
+    visible = (MOVES_RECT.height - 44) // row_h
+    first = max(0, rows - visible)
+    for r in range(first, rows):
+        y = MOVES_RECT.y + 40 + (r - first) * row_h
+        if r % 2 == 0:
+            pygame.draw.rect(screen, (44, 43, 40), (MOVES_RECT.x + 6, y - 2, PANEL_W - 12, row_h))
+        _text(screen, fonts.ui, f"{r + 1}.", DIM, (MOVES_RECT.x + 14, y))
+        for k in (0, 1):
+            if 2 * r + k < len(b.moves):
+                colour = TEXT if 2 * r + k == len(b.moves) - 1 else (205, 203, 199)
+                _text(screen, fonts.ui, b.moves[2 * r + k], colour, (MOVES_RECT.x + 70 + k * 105, y))
+    pygame.draw.rect(screen, PANEL, STATUS_RECT, border_radius=8)
+    check = b.outcome is None and b.game.in_check(b.state)
     if b.outcome is not None:
-        status = outcome_text(b.outcome)
+        status, colour = outcome_text(b.outcome), GREEN
     elif b.pending is not None:
-        status = "Promote to: Q, R, B or N"
+        status, colour = "Choose a promotion piece", TEXT
     elif waiting:
-        status = f"{'White' if b.state.turn is WHITE else 'Black'} to move" + ("  (check)" if b.game.in_check(b.state) else "")
+        status, colour = f"{'White' if b.state.turn is WHITE else 'Black'} to move" + ("  ·  check" if check else ""), TEXT
     else:
-        status = "AI is thinking..."
-    for line, colour in ((status, TEXT), (b.message or b.info, DIM), ("U undo   R resign   Esc quit", DIM)):
-        screen.blit(small.render(line, True, colour), (BX, y))
-        y += 24
+        status, colour = "AI is thinking" + "." * (int(time.monotonic() * 2) % 4), TEXT
+    _text(screen, fonts.bold, status, colour, (STATUS_RECT.x + 14, STATUS_RECT.y + 12), width=PANEL_W - 28)
+    _text(screen, fonts.small, b.info, DIM, (STATUS_RECT.x + 14, STATUS_RECT.y + 42), width=PANEL_W - 28)
+    _text(screen, fonts.small, b.stats, DIM, (STATUS_RECT.x + 14, STATUS_RECT.y + 62), width=PANEL_W - 28)
+    _text(screen, fonts.small, b.message, (240, 180, 90), (STATUS_RECT.x + 14, STATUS_RECT.y + 82), width=PANEL_W - 28)
+    can_act = waiting and b.outcome is None
+    _button(screen, fonts.bold, BTN_UNDO, "Undo", can_act)
+    _button(screen, fonts.bold, BTN_RESIGN, "Resign", can_act)
+    _button(screen, fonts.bold, BTN_NEW, "New game", True, primary=b.outcome is not None)
+    _button(screen, fonts.bold, BTN_SOUND, "Sound: on" if sound_on else "Sound: off", True)
+
+
+# ---- the game window --------------------------------------------------------------------------------------------
+def _player_names(white: object, black: object, mode: Mode, level: Level) -> tuple[str, str]:
+    """Return the names shown in the player bars."""
+    def name(p: object, fallback: str) -> str:
+        if isinstance(p, AIPlayer):
+            return f"AI · {level.name}"
+        return "You" if mode is Mode.HUMAN_VS_AI else fallback
+    return name(white, "White"), name(black, "Black")
 
 
 def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame, mode: Mode, level: Level,
-               color: Color, verbose: bool) -> None:
-    """Run one game: the session in a worker thread, the pygame loop here. Returns when the window closes."""
+               color: Color, verbose: bool, fonts: _Fonts | None = None, sounds: Sounds | None = None) -> bool:
+    """Run one game: the session in a worker thread, the pygame loop here.
+
+    Returns True if the player asked for a new game, False if the window was closed.
+    """
+    fonts = fonts if fonts is not None else _load_fonts()
+    sounds = sounds if sounds is not None else Sounds()
+    big, small = _piece_sets(fonts)
     events: queue.Queue = queue.Queue()  # type: ignore[type-arg]
     inbox: queue.Queue[str] = queue.Queue()
     waiting = threading.Event()  # set while the HumanPlayer is blocked on inbox
+    abandoned = threading.Event()  # set when the window leaves this game, so the worker thread ends
 
     def input_fn(prompt: str) -> str:
         waiting.set()
@@ -251,14 +621,28 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
             waiting.clear()
             inbox.put(text)
 
-    white, black = make_players(mode, level, color, input_fn, GuiView(events).show_message)
-    view = GuiView(events)
+    def leave() -> None:
+        """Stop the worker thread: unblock a waiting human, and make the next view call end the session."""
+        abandoned.set()
+        send("quit")
+
+    view = GuiView(events, abandoned)
+    white, black = make_players(mode, level, color, input_fn, view.show_message)
     session = GameSession(game, white, black, view)
     flip = mode is Mode.HUMAN_VS_AI and color is BLACK
-    board = _Board(game, flip, verbose, session.state)
+    names = _player_names(white, black, mode, level)
+    board = _Board(game, flip, verbose, names, session.state)
     board.apply(("state", session.state, None))
-    fonts, small = piece_fonts(), pygame.font.SysFont(FONT_NAMES, 18)
-    threading.Thread(target=session.run, daemon=True).start()
+    board.sounds = ["start"]
+    title = f"{names[0]} vs {names[1]}" if mode is not Mode.HUMAN_VS_AI else f"Human vs AI · {level.name}"
+
+    def worker() -> None:
+        try:
+            session.run()
+        except _Stop:
+            pass
+
+    threading.Thread(target=worker, daemon=True).start()
 
     def drain() -> None:
         while True:
@@ -271,56 +655,93 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         drain()
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
-                send("quit")
-                return
+                leave()
+                return False
             if ev.type == pygame.KEYDOWN:
                 if ev.key == pygame.K_ESCAPE:
-                    send("quit")
-                    return
+                    leave()
+                    return False
+                if ev.key == pygame.K_m:
+                    sounds.toggle()
+                    continue
                 drain()
                 if not waiting.is_set() or board.outcome is not None:
                     continue  # keys only count while a human is to move
                 if board.pending is not None:
                     piece = PROMOTION_KEYS.get(ev.key)
                     if piece is not None:
-                        src, dst = board.pending
-                        send(game.move_to_uci(Move(src, dst, piece)))
+                        send(game.move_to_uci(Move(board.pending[0], board.pending[1], piece)))
                 elif ev.key == pygame.K_u:
                     send("undo")
                 elif ev.key == pygame.K_r:
                     send("resign")
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
                 drain()
-                sq = board.square_at(ev.pos)
-                if sq is None or not waiting.is_set() or board.outcome is not None:
-                    continue
-                move = next((m for m in board.targets() if m.to_sq == sq), None)
-                if move is not None and board.selected is not None:
-                    if move.promotion is not None:
-                        board.pending = (board.selected, sq)  # ask for the piece
-                    else:
-                        send(game.move_to_uci(move))
-                elif sq == board.selected:
-                    board.selected = board.pending = None  # a second click on the piece puts it down
-                elif any(m.from_sq == sq for m in board.legal):
-                    board.selected, board.pending = sq, None
-                # any other click is not a legal target, so nothing happens
-        _draw(screen, board, fonts, small, waiting.is_set())
+                can_act = waiting.is_set() and board.outcome is None
+                if BTN_NEW.collidepoint(ev.pos):
+                    leave()
+                    return True
+                if BTN_SOUND.collidepoint(ev.pos):
+                    sounds.toggle()
+                elif BTN_UNDO.collidepoint(ev.pos) and can_act:
+                    send("undo")
+                elif BTN_RESIGN.collidepoint(ev.pos) and can_act:
+                    send("resign")
+                elif can_act:
+                    _board_click(board, send, game, ev.pos)
+        for name in board.sounds:
+            sounds.play(name)
+        board.sounds.clear()
+        waiting_now = waiting.is_set()
+        screen.fill(BG)
+        _draw_bar(screen, board, fonts, small, BLACK if not flip else WHITE, TOP_Y, waiting_now)
+        _draw_bar(screen, board, fonts, small, WHITE if not flip else BLACK, BOTTOM_Y, waiting_now)
+        _draw_board(screen, board, fonts, big, waiting_now)
+        _draw_panel(screen, board, fonts, title, waiting_now, sounds.enabled)
         pygame.display.flip()
         clock.tick(FPS)
 
 
+def _board_click(board: _Board, send: Callable[[str], None], game: ChessGame, pos: tuple[int, int]) -> None:
+    """Handle a click on the board: pick the promotion piece, select a piece, or move it to a legal target."""
+    for piece, rect in board.promotion_choices():
+        if rect.collidepoint(pos) and board.pending is not None:
+            send(game.move_to_uci(Move(board.pending[0], board.pending[1], piece)))
+            return
+    if board.pending is not None:
+        board.pending = None  # a click outside the picker cancels the promotion
+        return
+    sq = board.square_at(pos)
+    if sq is None:
+        return
+    move = next((m for m in board.targets() if m.to_sq == sq), None)
+    if move is not None and board.selected is not None:
+        if move.promotion is not None:
+            board.pending = (board.selected, sq)  # ask for the piece
+        else:
+            send(game.move_to_uci(move))
+    elif sq == board.selected:
+        board.selected = None  # a second click on the piece puts it down
+    elif any(m.from_sq == sq for m in board.legal):
+        board.selected = sq
+    # any other click is not a legal target, so nothing happens
+
+
 def run_gui(verbose: bool = False) -> None:
-    """Open the window, show the mode and level menu, and play one game."""
+    """Open the window, show the mode and level menu, and play one game (New game goes back to the menu)."""
     pygame.init()
     try:
         screen = pygame.display.set_mode((WIDTH, HEIGHT))
         pygame.display.set_caption("Chess AI")
         clock = pygame.time.Clock()
-        choice = _menu(screen, clock)
-        if choice is not None:
+        fonts, sounds = _load_fonts(), Sounds()
+        while True:
+            choice = _menu(screen, clock, fonts)
+            if choice is None:
+                break
             mode, level, color = choice
-            _play_game(screen, clock, ChessGame(), mode, level, color, verbose)
+            if not _play_game(screen, clock, ChessGame(), mode, level, color, verbose, fonts, sounds):
+                break
     finally:
         pygame.quit()
 
