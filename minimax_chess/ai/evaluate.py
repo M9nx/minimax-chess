@@ -54,5 +54,7 @@ def evaluate(state: State, player: Color) -> int:
         phase += entry[2]
     if phase > MAX_PHASE:
         phase = MAX_PHASE
-    score = (mg * phase + eg * (MAX_PHASE - phase)) // MAX_PHASE  # White's score, computed once
+    total = mg * phase + eg * (MAX_PHASE - phase)
+    # Divide toward zero (not floor) so a mirrored position scores exactly the negative.
+    score = total // MAX_PHASE if total >= 0 else -(-total // MAX_PHASE)  # White's score, computed once
     return score if player is WHITE else -score
