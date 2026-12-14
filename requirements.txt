@@ -1,0 +1,2 @@
+# Runtime dependencies: none. Game code uses the standard library only.
+# pygame is optional and only used by minimax_chess/ui/gui.py (install it yourself for --gui).

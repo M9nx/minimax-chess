@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.idea/
+.vscode/
+# Downloaded test data (fetch with scripts/fetch_test_data.py)
+tests/data/*
+!tests/data/README.md
+!tests/data/perft.txt
