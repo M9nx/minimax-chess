@@ -101,7 +101,7 @@ def parse_fen(fen: str) -> State:
     ep_square: int | None = None
     if ep_text != "-":
         ep_square = parse_square(ep_text)
-        wanted_rank = 5 if turn is BLACK else 2  # rank 6 when Black is to move, rank 3 when White is
+        wanted_rank = 5 if turn is WHITE else 2  # White to move: Black just pushed, ep on rank 6; Black to move: rank 3
         if rank_of(ep_square) != wanted_rank:
             raise ValueError(f"en passant square {ep_text} does not match the side to move")
 
