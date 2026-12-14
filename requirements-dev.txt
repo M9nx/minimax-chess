@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest
+ruff
+python-chess  # test oracle only, never imported in game code
