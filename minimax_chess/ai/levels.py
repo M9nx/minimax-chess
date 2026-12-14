@@ -17,6 +17,9 @@ class Level:
 
 
 EASY: Final = Level("Easy", 2, 0.5, False, False, 50)
+"""Easy: depth 2, 0.5 s per move, no move ordering, no transposition table, plays any move within 50 centipawns of the best."""
 MEDIUM: Final = Level("Medium", 3, 1.0, True, False, 0)
+"""Medium: depth 3, 1 s per move, move ordering on, no transposition table, always the best move."""
 HARD: Final = Level("Hard", 5, 2.0, True, True, 0)
+"""Hard: depth 5, 2 s per move, move ordering and transposition table on, always the best move."""
 LEVELS: Final[dict[str, Level]] = {"easy": EASY, "medium": MEDIUM, "hard": HARD}
