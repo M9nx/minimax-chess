@@ -60,13 +60,41 @@ def in_check(state: State, color: Color | None = None) -> bool:
     color = state.turn if color is None else color
     return is_attacked(state.board, state.king_squares[color], color.other())
 
-def legal_moves(state: State) -> list[Move]:
-    """Return every fully legal move for the side to move, in generation order."""
+def _pins(board: tuple[str, ...], king_sq: int, us: Color) -> dict[int, tuple[int, ...]]:
+    """Return {square of a pinned piece: squares it may still move to} for the side us.
+
+    A piece is pinned when it is the only piece between our king and an enemy rook, bishop or queen on
+    the same line. It may only move along that line, up to and including the pinner.
+    """
+    own = _PIECES[us]
+    enemy = _PIECES[us.other()]
+    queen = enemy[_QUEEN]
+    pins: dict[int, tuple[int, ...]] = {}
+    for rays, slider in ((ROOK_RAYS[king_sq], enemy[_ROOK]), (BISHOP_RAYS[king_sq], enemy[_BISHOP])):
+        for ray in rays:
+            candidate = -1
+            for i, sq in enumerate(ray):
+                p = board[sq]
+                if p == EMPTY:
+                    continue
+                if candidate < 0:
+                    if p in own:
+                        candidate = sq  # the first piece on the line is ours: maybe pinned
+                        continue
+                    break  # an enemy piece or nothing behind: no pin on this line
+                if p == slider or p == queen:
+                    pins[candidate] = ray[: i + 1]
+                break
+    return pins
+
+
+def _legal_by_playing(state: State, pseudo: list[Move]) -> list[Move]:
+    """Return the legal moves among pseudo by playing each one and testing the mover's king (slow, always right)."""
     us, them = state.turn, state.turn.other()
     board = state.board
     checked: bool | None = None  # computed lazily, only when a castling move appears
     out: list[Move] = []
-    for m in pseudo_legal_moves(state):
+    for m in pseudo:
         if m.flag in _CASTLE_FLAGS:
             if checked is None:
                 checked = in_check(state)
@@ -79,6 +107,44 @@ def legal_moves(state: State) -> list[Move]:
         if not is_attacked(nxt.board, nxt.king_squares[us], them):
             out.append(m)
     return out
+
+
+def legal_moves(state: State) -> list[Move]:
+    """Return every fully legal move for the side to move, in generation order.
+
+    Not in check (the common case): a king move is legal if its target is not attacked once the king has
+    left its square, a move of a pinned piece must stay on the pin line, castling also needs a safe path,
+    and every other move is legal without being played. Only en passant (a capture can open the rank to
+    the king) and positions where the king is in check fall back to playing each move.
+    """
+    us, them = state.turn, state.turn.other()
+    board = state.board
+    king_sq = state.king_squares[us]
+    pseudo = pseudo_legal_moves(state)
+    if is_attacked(board, king_sq, them):
+        return _legal_by_playing(state, pseudo)
+    pinned = _pins(board, king_sq, us)
+    no_king = board[:king_sq] + (EMPTY,) + board[king_sq + 1 :]  # attacks as seen by a king that has moved
+    out: list[Move] = []
+    for m in pseudo:
+        src = m.from_sq
+        if src == king_sq:
+            if m.flag in _CASTLE_FLAGS:
+                if is_attacked(no_king, (src + m.to_sq) // 2, them):  # the square the king passes over
+                    continue
+            if is_attacked(no_king, m.to_sq, them):
+                continue
+        elif m.flag is MoveFlag.EN_PASSANT:
+            nxt = apply_move(state, m)
+            if is_attacked(nxt.board, nxt.king_squares[us], them):
+                continue
+        else:
+            allowed = pinned.get(src)
+            if allowed is not None and m.to_sq not in allowed:
+                continue
+        out.append(m)
+    return out
+
 
 def is_legal(state: State, move: Move) -> bool:
     """Return True if move is one of legal_moves(state)."""
