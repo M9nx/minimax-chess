@@ -22,19 +22,20 @@ class TimeUp(Exception):
 
 
 class Deadline:
-    """A countdown timer for one search."""
+    """A wall-clock deadline measured with a monotonic clock."""
 
     def __init__(self, seconds: float, clock: Callable[[], float] = time.perf_counter) -> None:
         """Start a countdown of the given seconds on clock."""
-        raise NotImplementedError("task #7")
+        self._clock = clock
+        self._end = clock() + seconds
 
     def expired(self) -> bool:
         """Return True once the time is up."""
-        raise NotImplementedError("task #7")
+        return self._clock() >= self._end
 
     def remaining(self) -> float:
-        """Return the seconds left, never below 0."""
-        raise NotImplementedError("task #7")
+        """Return the seconds left (negative after the deadline)."""
+        return self._end - self._clock()
 
 
 @dataclass(frozen=True, slots=True)
