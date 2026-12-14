@@ -50,6 +50,7 @@ class SearchResult:
 
 
 _MATE_ZONE: Final[int] = MATE - 1000  # scores beyond this are forced mates
+_CHECK_MASK: Final[int] = 63  # the deadline is checked when the node count is a multiple of 64
 
 
 def _to_tt(v: int, ply: int) -> int:
@@ -94,9 +95,9 @@ class Searcher:
     # ---- helpers -----------------------------------------------------------
 
     def _tick(self) -> None:
-        """Count one node; every 512 nodes (from depth 2 on) raise TimeUp if the deadline has passed."""
+        """Count one node; every 64 nodes (from depth 2 on) raise TimeUp if the deadline has passed."""
         self.nodes += 1
-        if self._check_time and (self.nodes & 511) == 0 and self._deadline is not None and self._deadline.expired():
+        if self._check_time and (self.nodes & _CHECK_MASK) == 0 and self._deadline is not None and self._deadline.expired():
             raise TimeUp
 
     def _terminal_score(self, state: State, ply: int) -> int:

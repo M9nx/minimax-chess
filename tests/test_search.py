@@ -104,7 +104,7 @@ def test_fake_clock_stops_the_search_at_the_first_deadline_check() -> None:
     game = WideGame()
     searcher = Searcher(game, toy_level(depth=50, cap=1.0), eval_fn=game.eval_fn, clock=lambda: next(ticks) * 3.0)
     result = searcher.search(game.initial_state())
-    assert result.nodes == 512  # the deadline is only checked when the node count reaches a multiple of 512
+    assert result.nodes == 64  # the deadline is only checked when the node count reaches a multiple of 64
     assert result.move is not None and 1 <= result.depth < 50  # the unfinished depth was dropped
 
 
