@@ -115,11 +115,7 @@ def outcome(state: State) -> Outcome | None:
 
     Order: checkmate, stalemate, fifty-move, threefold, insufficient material.
     """
-    return outcome_with_moves(state, legal_moves(state))
-
-def outcome_with_moves(state: State, moves: list[Move] | tuple[Move, ...]) -> Outcome | None:
-    """Return the same result as outcome(state) when the legal moves are already known."""
-    if not moves:
+    if not legal_moves(state):
         if in_check(state):
             return Outcome(state.turn.other(), "checkmate")
         return Outcome(None, "stalemate")
