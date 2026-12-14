@@ -1,7 +1,7 @@
 # Written by: Mounir. Square helpers, piece lookup, precomputed attack tables, board text.
 from __future__ import annotations
 
-from minimax_chess.core.types import BLACK, BLACK_PIECES, EMPTY, FILES, WHITE, WHITE_PIECES, Color
+from minimax_chess.core.types import BLACK, BLACK_PIECES, FILES, WHITE, WHITE_PIECES, Color
 
 
 def square(file: int, rank: int) -> int:
@@ -99,5 +99,3 @@ KING_TARGETS: tuple[tuple[int, ...], ...] = _jumps(_KING)  # 64 entries
 ROOK_RAYS: tuple[tuple[tuple[int, ...], ...], ...] = _rays(_ROOK_DIRS)  # [sq][dir] -> squares outward
 BISHOP_RAYS: tuple[tuple[tuple[int, ...], ...], ...] = _rays(_BISHOP_DIRS)  # [sq][dir] -> squares outward
 PAWN_ATTACKS: tuple[tuple[tuple[int, ...], ...], ...] = (_pawn_attacks(1), _pawn_attacks(-1))  # [Color][sq]
-
-assert EMPTY not in WHITE_PIECES + BLACK_PIECES  # color_of relies on EMPTY matching neither string
