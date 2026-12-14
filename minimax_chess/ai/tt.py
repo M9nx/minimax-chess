@@ -28,20 +28,20 @@ class TranspositionTable:
 
     def __init__(self, max_entries: int = 1_000_000) -> None:
         """Create an empty table holding at most max_entries entries."""
-        raise NotImplementedError("task #4")
+        raise NotImplementedError("task #3")
 
     def get(self, key: int) -> TTEntry | None:
         """Return the entry for key, or None."""
-        raise NotImplementedError("task #4")
+        raise NotImplementedError("task #3")
 
     def store(self, key: int, depth: int, value: int, bound: Bound, best_move: Move | None) -> None:
         """Store a search result under key."""
-        raise NotImplementedError("task #4")
+        raise NotImplementedError("task #3")
 
     def clear(self) -> None:
         """Remove every entry."""
-        raise NotImplementedError("task #4")
+        raise NotImplementedError("task #3")
 
     def __len__(self) -> int:
         """Return the number of stored entries."""
-        raise NotImplementedError("task #4")
+        raise NotImplementedError("task #3")

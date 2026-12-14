@@ -1,6 +1,6 @@
-# Written by: Mostafa. Stub until task #7 lands.
+# Written by: Mostafa. Stub until task #9 lands.
 import pytest
 
 pytestmark = pytest.mark.tactics
 
-pytest.skip("stub until task #7 lands", allow_module_level=True)
+pytest.skip("stub until task #9 lands", allow_module_level=True)

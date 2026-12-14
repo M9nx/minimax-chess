@@ -4,7 +4,7 @@ from __future__ import annotations
 
 def main() -> int:
     """Run the UCI loop and return the exit code."""
-    raise NotImplementedError("task #7")
+    raise NotImplementedError("task #11")
 
 
 if __name__ == "__main__":

@@ -45,6 +45,7 @@ jobs:
           python-version: "3.11"
       - run: pip install -r requirements-dev.txt
       - run: python scripts/fetch_test_data.py
+      # Gate: at least 12 of the first 30 WAC positions solved on Hard at 2 s per move.
       - run: pytest -m tactics
 
   speed:

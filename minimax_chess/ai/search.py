@@ -26,15 +26,15 @@ class Deadline:
 
     def __init__(self, seconds: float, clock: Callable[[], float] = time.perf_counter) -> None:
         """Start a countdown of the given seconds on clock."""
-        raise NotImplementedError("task #4")
+        raise NotImplementedError("task #7")
 
     def expired(self) -> bool:
         """Return True once the time is up."""
-        raise NotImplementedError("task #4")
+        raise NotImplementedError("task #7")
 
     def remaining(self) -> float:
         """Return the seconds left, never below 0."""
-        raise NotImplementedError("task #4")
+        raise NotImplementedError("task #7")
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,23 +55,23 @@ class Searcher:
                  eval_fn: Callable[[State, Color], int] = evaluate,
                  clock: Callable[[], float] = time.perf_counter) -> None:
         """Create a searcher for game at the given level."""
-        raise NotImplementedError("task #6")
+        raise NotImplementedError("task #7")
 
     def search(self, state: State) -> SearchResult:
         """Return the SearchResult for the best move found within the level's limits."""
-        raise NotImplementedError("task #6")
+        raise NotImplementedError("task #7")
 
     def max_value(self, state: State, alpha: int, beta: int, depth: int) -> int:
         """Return the minimax value of state when the AI player is to move."""
-        raise NotImplementedError("task #6")
+        raise NotImplementedError("task #7")
 
     def min_value(self, state: State, alpha: int, beta: int, depth: int) -> int:
         """Return the minimax value of state when the opponent is to move."""
-        raise NotImplementedError("task #6")
+        raise NotImplementedError("task #7")
 
 
 def alphabeta_search(game: ChessGame, state: State, level: Level,
                      tt: TranspositionTable | None = None,
                      rng: random.Random | None = None) -> SearchResult:
     """Return the SearchResult of one search from state at the given level."""
-    raise NotImplementedError("task #6")
+    raise NotImplementedError("task #7")
