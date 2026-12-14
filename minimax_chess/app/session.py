@@ -49,23 +49,23 @@ class GameSession:
     def __init__(self, game: ChessGame, white: Player, black: Player, view: View,
                  state: State | None = None) -> None:
         """Create a session, starting from state or the game's initial state."""
-        raise NotImplementedError("task #9")
+        raise NotImplementedError("task #8")
 
     def play_turn(self) -> bool:
         """Play one ply; return False once the game is over or quit."""
-        raise NotImplementedError("task #9")
+        raise NotImplementedError("task #8")
 
     def run(self) -> Outcome | None:
         """Play until the game ends and return its Outcome (None if quit)."""
-        raise NotImplementedError("task #9")
+        raise NotImplementedError("task #8")
 
     def undo(self, plies: int) -> bool:
         """Undo the given number of plies; return True if it was possible."""
-        raise NotImplementedError("task #9")
+        raise NotImplementedError("task #8")
 
 
 def make_players(mode: Mode, level: Level, human_color: Color,
                  input_fn: Callable[[str], str] = input,
                  output_fn: Callable[[str], None] = print) -> tuple[Player, Player]:
     """Return the (white, black) players for a mode."""
-    raise NotImplementedError("task #9")
+    raise NotImplementedError("task #8")

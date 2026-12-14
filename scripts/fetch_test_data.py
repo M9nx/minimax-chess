@@ -4,7 +4,7 @@ from __future__ import annotations
 
 def main() -> int:
     """Download the test data into tests/data and return the exit code."""
-    raise NotImplementedError("task #7")
+    raise NotImplementedError("task #9")
 
 
 if __name__ == "__main__":

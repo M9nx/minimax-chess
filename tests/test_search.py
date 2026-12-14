@@ -1,4 +1,4 @@
-# Written by: Mounir. Stub until task #6 lands.
+# Written by: Mounir. Stub until task #7 lands.
 import pytest
 
-pytest.skip("stub until task #6 lands", allow_module_level=True)
+pytest.skip("stub until task #7 lands", allow_module_level=True)

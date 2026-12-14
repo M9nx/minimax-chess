@@ -1,17 +1,1 @@
-# Hisham, Mostafa and Mohey: replace @TBD once they share their GitHub handles.
-/minimax_chess/core/ @M9nx
-/minimax_chess/core/zobrist.py @YAYA-69
-/minimax_chess/ai/search.py @M9nx @YAYA-69
-/minimax_chess/ai/ordering.py @YAYA-69
-/minimax_chess/ai/tt.py @YAYA-69
-/minimax_chess/ai/evaluate.py @TBD
-/minimax_chess/ai/pst.py @TBD
-/minimax_chess/ai/levels.py @TBD
-/minimax_chess/players/ @TBD
-/minimax_chess/app/ @TBD
-/minimax_chess/ui/ @TBD
-/uci.py @YAYA-69
-/tools/ @YAYA-69
-/tests/ @TBD
-/scripts/ @TBD
-/README.md @TBD
+* @M9nx
