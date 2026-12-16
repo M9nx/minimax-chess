@@ -21,7 +21,7 @@ from typing import Final
 import pygame
 
 from minimax_chess.ai.levels import EASY, HARD, MEDIUM, Level
-from minimax_chess.ai.search import SearchResult
+from minimax_chess.ai.search import MATE, SearchResult
 from minimax_chess.app.session import GameSession, Mode, make_players
 from minimax_chess.core.game import ChessGame
 from minimax_chess.core.types import (
@@ -47,9 +47,11 @@ BAR_H: Final[int] = 46                               # height of a player bar
 FRAME: Final[int] = 12                               # width of the frame around the board
 MARGIN: Final[int] = 28
 TOP_Y: Final[int] = 16                               # top edge of the top player bar
-BOARD_X: Final[int] = MARGIN + FRAME
+EVAL_W: Final[int] = 28                              # width of the evaluation bar left of the board
+EVAL_X: Final[int] = MARGIN
+BAR_X: Final[int] = EVAL_X + EVAL_W + 12
+BOARD_X: Final[int] = BAR_X + FRAME
 BOARD_Y: Final[int] = TOP_Y + BAR_H + 8 + FRAME
-BAR_X: Final[int] = MARGIN
 BAR_W: Final[int] = 8 * SQ + 2 * FRAME               # the bars and the frame share this width
 BOTTOM_Y: Final[int] = BOARD_Y + 8 * SQ + FRAME + 8  # top edge of the bottom player bar
 PANEL_X: Final[int] = BAR_X + BAR_W + 28
@@ -673,6 +675,10 @@ class _Board:
     lead: int = 0                               # material points White is ahead (negative: Black is ahead)
     caps: dict[Color, float] = field(default_factory=dict)   # each AI side's time cap, for its think bar
     pace: _Pace | None = None                   # set in AI vs AI only
+    evals: list[int | None] = field(default_factory=list)   # evals[i]: the AI's score of states[i], White's view
+    next_eval: int | None = None                # the score of the search whose move has not arrived yet
+    eval_share: float = 0.5                     # White's share of the evaluation bar as drawn (eases to the target)
+    eval_on: bool = True                        # off in Human vs Human, where no AI scores the positions
 
     def targets(self) -> list[Move]:
         """Return the legal moves of the selected piece."""
@@ -687,9 +693,13 @@ class _Board:
             self.message = event[1]
         elif kind == "search":
             name, result = event[1], event[2]
-            move = self.game.move_to_uci(result.move) if result.move is not None else "-"
+            move = "-"
+            if result.move is not None:   # the search arrives before its move, so self.state is still the position before
+                move = san(self.game, self.state, result.move, self.game.result(self.state, result.move))
             self.info = f"{name} played {move}"
             self.stats = f"depth {result.depth}, {result.nodes:,} nodes, {result.elapsed:.1f} s" if self.verbose else ""
+            # the search runs before its move arrives, so the side that searched is still the side to move
+            self.next_eval = result.score if self.state.turn is WHITE else -result.score
         elif kind == "outcome":
             self.outcome, self.outcome_t, self.modal_open = event[1], time.monotonic(), True
             self.sounds = [end_sound(event[1], self.human)]  # replaces the move sound of the last move
@@ -702,6 +712,7 @@ class _Board:
             del self.states[idx + 1:]
             del self.moves[idx:]
             del self.move_objs[idx:]
+            del self.evals[idx + 1:]
             self.anim = None
             self.outcome = None
             self.sounds.append("undo")
@@ -711,8 +722,10 @@ class _Board:
                 self.move_objs.append(move)
                 self.anim = (_slides(self.state.board, move), time.monotonic())
             self.states.append(new)
+            self.evals.append(self.next_eval)
             if len(self.states) > 1:  # the starting position itself makes no sound
                 self.sounds.append(sound_for(self.game, new, move))
+        self.next_eval = None
         self.state, self.last_move = new, (move if not undone else None)
         self.legal = self.game.actions(new)
         self.selected = self.pending = self.drag = None
@@ -778,6 +791,14 @@ class _Board:
         self.view = None if index is None else max(0, index)
         self.selected = self.pending = self.drag = self.anim = None
         self._count_material()
+
+    def shown_eval(self) -> int | None:
+        """Return the newest AI score at or before the position on show (White's view), or None if there is none."""
+        index = len(self.states) - 1 if self.view is None else self.view
+        for score in reversed(self.evals[:index + 1]):
+            if score is not None:
+                return score
+        return None
 
     def step(self, delta: int) -> None:
         """Move the review one position back (-1) or forward (+1)."""
@@ -921,6 +942,51 @@ def _draw_modal(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
     _button(screen, fonts.bold, MODAL_CLOSE, "View board")
 
 
+def eval_label(score: int) -> str:
+    """Return a score (centipawns, White's view) as the bar shows it: "+1.3", "-0.4", "0.0", or "M3" / "-M3" for a mate."""
+    if abs(score) >= MATE - 1000:
+        moves = (MATE - abs(score) + 1) // 2
+        return ("M" if score > 0 else "-M") + str(moves)
+    if score == 0:
+        return "0.0"
+    return f"{score / 100:+.1f}"
+
+
+def eval_share(score: int | None) -> float:
+    """Return White's share of the evaluation bar for a score: 0.5 when level or unknown, near 1 when White wins."""
+    if score is None:
+        return 0.5
+    if abs(score) >= MATE - 1000:
+        return 1.0 if score > 0 else 0.0
+    share = 1 / (1 + math.exp(-score / 250))
+    return min(0.95, max(0.05, share))
+
+
+def _draw_eval(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
+    """Draw the evaluation bar left of the board: White's share from the bottom (from the top when flipped)."""
+    rect = pygame.Rect(EVAL_X, BOARD_Y - FRAME, EVAL_W, 8 * SQ + 2 * FRAME)
+    score = b.shown_eval()
+    b.eval_share += (eval_share(score) - b.eval_share) * 0.15   # ease toward the new value, frame by frame
+    pygame.draw.rect(screen, (64, 62, 58), rect, border_radius=6)
+    white_h = int(rect.height * b.eval_share)
+    white_rect = pygame.Rect(rect.x, rect.y if b.flip else rect.bottom - white_h, rect.width, white_h)
+    top_round, bottom_round = (6, 0) if b.flip else (0, 6)   # round only the bar's outer end, not the boundary
+    pygame.draw.rect(screen, (240, 240, 236), white_rect, border_top_left_radius=top_round,
+                     border_top_right_radius=top_round, border_bottom_left_radius=bottom_round,
+                     border_bottom_right_radius=bottom_round)
+    mid = rect.y + rect.height // 2
+    pygame.draw.line(screen, AMBER, (rect.x, mid), (rect.right - 1, mid))   # the level line
+    pygame.draw.rect(screen, BORDER, rect, 1, border_radius=6)
+    if score is None:
+        return
+    text = eval_label(score)
+    white_ahead = score >= 0
+    label = fonts.label.render(text.lstrip("+-"), True, (40, 40, 40) if white_ahead else (235, 235, 235))
+    at_bottom = white_ahead != b.flip   # the number sits at the end of the leading side
+    y = rect.bottom - label.get_height() - 6 if at_bottom else rect.y + 6
+    screen.blit(label, label.get_rect(centerx=rect.centerx, y=y))
+
+
 def _tiny_set(small: dict[str, pygame.Surface]) -> dict[str, pygame.Surface]:
     """Return the small piece surfaces shrunk for the captured-pieces row."""
     return {p: pygame.transform.smoothscale(s, (max(1, s.get_width() * 2 // 3), max(1, s.get_height() * 2 // 3)))
@@ -1036,7 +1102,7 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
         pygame.draw.rect(screen, DIM, (track.x, thumb_y, 4, thumb_h), border_radius=2)
     check = b.outcome is None and b.view is None and b.game.in_check(b.state)
     if b.view is not None:
-        status, colour, stripe = f"Reviewing move {b.view} of {len(b.moves)}", AMBER, AMBER
+        status, colour, stripe = f"Reviewing {b.view} / {len(b.moves)}", AMBER, AMBER
     elif b.pace is not None and b.pace.paused and b.outcome is None:
         status, colour, stripe = "Paused", AMBER, AMBER
     elif b.outcome is not None:
@@ -1052,9 +1118,12 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
                      border_radius=2)
     tx = STATUS_RECT.x + 32
     _text(screen, fonts.bold, status, colour, (tx, STATUS_RECT.y + 16), width=PANEL_W - 48)
-    _text(screen, fonts.small, b.result_text()[1] if b.outcome is not None else b.info, DIM,
-          (tx, STATUS_RECT.y + 52), width=PANEL_W - 48)
-    _text(screen, fonts.caption, b.stats, MUTED, (tx, STATUS_RECT.y + 76), width=PANEL_W - 48)
+    detail = b.result_text()[1] if b.outcome is not None else b.info
+    if b.view is not None:   # while reviewing, describe the move on show rather than the live game
+        detail = f"{'White' if b.view % 2 == 1 else 'Black'} played {b.moves[b.view - 1]}" if b.view > 0 else \
+            "The starting position"
+    _text(screen, fonts.small, detail, DIM, (tx, STATUS_RECT.y + 52), width=PANEL_W - 48)
+    _text(screen, fonts.caption, b.stats if b.view is None else "", MUTED, (tx, STATUS_RECT.y + 76), width=PANEL_W - 48)
     if b.view is not None:
         _text(screen, fonts.caption, "End: back to the game", MUTED, (tx, STATUS_RECT.y + 96))
     elif b.message:
@@ -1212,6 +1281,7 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                    prefs=prefs if prefs is not None else _Prefs(), pace=pace)
     board.caps = {WHITE: white.level.time_cap if isinstance(white, AIPlayer) else 0.0,
                   BLACK: black.level.time_cap if isinstance(black, AIPlayer) else 0.0}
+    board.eval_on = mode is not Mode.HUMAN_VS_HUMAN
     board.apply(("state", session.state, None))
     board.sounds = ["start"]
     title = _game_title(white, black, mode)
@@ -1334,6 +1404,8 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         _draw_bar(screen, board, fonts, small, top, TOP_Y, waiting_now, tiny)
         _draw_bar(screen, board, fonts, small, bottom, BOTTOM_Y, waiting_now, tiny)
         _draw_board(screen, board, fonts, big, waiting_now)
+        if board.eval_on:
+            _draw_eval(screen, board, fonts)
         if board.modal_visible():
             _draw_modal(screen, board, fonts)
         _draw_panel(screen, board, fonts, title, waiting_now, sounds.enabled)
