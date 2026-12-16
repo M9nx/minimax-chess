@@ -431,6 +431,28 @@ def _static_layer() -> pygame.Surface:
 
 # ---- menu --------------------------------------------------------------------------------------------------
 BACK: Final[int] = -1
+NUMBER_KEYS: Final[tuple[int, ...]] = (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4)
+
+
+def _menu_key(key: int, focus: int, count: int, back: bool) -> int | tuple[int] | None:
+    """Return what a key does on a menu page with count cards.
+
+    An int is a choice (a card index, or BACK); a one-item tuple is the new focus; None means the key does nothing.
+    Up and Down (or W and S) move the focus, Enter or Space picks it, 1 to 4 pick a card, Backspace goes back.
+    """
+    if key in (pygame.K_UP, pygame.K_w):
+        return ((focus - 1) % count,)
+    if key in (pygame.K_DOWN, pygame.K_s, pygame.K_TAB):
+        return ((focus + 1) % count,)
+    if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+        return focus
+    if key in NUMBER_KEYS[:count]:
+        return NUMBER_KEYS.index(key)
+    if key == pygame.K_BACKSPACE and back:
+        return BACK
+    if key == pygame.K_F11:
+        _toggle_fullscreen()
+    return None
 
 
 def _menu_base(fonts: _Fonts, title: str, rects: list[pygame.Rect], options: list[tuple[str, str]]) -> pygame.Surface:
@@ -451,7 +473,8 @@ def _menu_base(fonts: _Fonts, title: str, rects: list[pygame.Rect], options: lis
         _card(base, r, 14, CARD_RAISED)
         _text(base, fonts.bold, label, TEXT, (r.x + 32, r.y + 15))
         _text(base, fonts.small, note, DIM, (r.x + 32, r.y + 48), width=r.width - 96)
-    _text(base, fonts.caption, "Esc  quit    ·    Backspace  back    ·    F11  full screen", MUTED, (cx, HEIGHT - 34), center=True)
+    _text(base, fonts.caption, "↑ ↓  choose    ·    Enter or 1-3  pick    ·    Backspace  back    ·    F11  full screen"
+          "    ·    Esc  quit", MUTED, (cx, HEIGHT - 34), center=True)
     return base
 
 
@@ -464,14 +487,19 @@ def _choose(screen: pygame.Surface, clock: pygame.time.Clock, fonts: _Fonts, tit
     rects = [pygame.Rect(WIDTH // 2 - 250, 346 + i * 102, 500, 86) for i in range(len(options))]
     back_rect = pygame.Rect(28, 24, 120, 46)
     base = _menu_base(fonts, title, rects, options)
+    focus = 0   # the card the keyboard points at (the mouse moves it too); Enter picks it
     while True:
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE):
                 return None
-            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_F11:
-                _toggle_fullscreen()
-            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_BACKSPACE and back:
-                return BACK
+            if ev.type == pygame.KEYDOWN:
+                picked = _menu_key(ev.key, focus, len(options), back)
+                if isinstance(picked, tuple):
+                    focus = picked[0]
+                elif picked is not None:
+                    return picked
+            if ev.type == pygame.MOUSEMOTION:
+                focus = next((i for i, r in enumerate(rects) if r.collidepoint(ev.pos)), focus)
             if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
                 if back and back_rect.collidepoint(ev.pos):
                     return BACK
@@ -480,8 +508,8 @@ def _choose(screen: pygame.Surface, clock: pygame.time.Clock, fonts: _Fonts, tit
                         return i
         screen.blit(base, (0, 0))
         mouse = pygame.mouse.get_pos()
-        for r, (label, note) in zip(rects, options):
-            if r.collidepoint(mouse):  # hover: a lighter card, a green stripe and an arrow
+        for i, (r, (label, note)) in enumerate(zip(rects, options)):
+            if i == focus:  # focus (keyboard or mouse): a lighter card, a green stripe and an arrow
                 pygame.draw.rect(screen, GREY_HOVER, r, border_radius=14)
                 pygame.draw.rect(screen, GREEN, r, 1, border_radius=14)
                 pygame.draw.rect(screen, GREEN, (r.x + 10, r.y + 16, 5, r.height - 32), border_radius=2)
@@ -685,6 +713,7 @@ class _Board:
     marks: set[int] = field(default_factory=set)            # right-clicked squares
     arrows: dict[tuple[int, int], str] = field(default_factory=dict)   # (from, to) -> colour name of the arrow
     right_from: int | None = None               # the square a right-button press started on
+    help_open: bool = False                     # the shortcuts card (H) is on screen
 
     def targets(self) -> list[Move]:
         """Return the legal moves of the selected piece."""
@@ -998,6 +1027,38 @@ def _draw_arrows(screen: pygame.Surface, b: _Board) -> None:
     screen.blit(layer, (BOARD_X, BOARD_Y))
 
 
+HELP_ROWS: Final[tuple[tuple[str, str], ...]] = (
+    ("Click or drag", "move a piece"),
+    ("Right-click", "mark a square"),
+    ("Right-drag", "draw an arrow (Shift green, Ctrl blue)"),
+    ("Left / Right, wheel", "step through the moves"),
+    ("Home / End", "first position / back to the game"),
+    ("U  /  R", "undo  /  resign (press twice)"),
+    ("Space  /  D", "pause  /  delay (AI vs AI)"),
+    ("F  /  T  /  M", "flip  /  theme  /  sound"),
+    ("F11  /  Esc", "full screen  /  quit"),
+)
+HELP_RECT: Final[pygame.Rect] = pygame.Rect(0, 0, 620, 64 + 34 * len(HELP_ROWS) + 46)
+
+
+def _draw_help(screen: pygame.Surface, fonts: _Fonts) -> None:
+    """Draw the shortcuts card in the middle of the window, over a dimmed page."""
+    _overlay(screen, screen.get_rect(), (0, 0, 0, 160))
+    card = HELP_RECT.copy()
+    card.center = (WIDTH // 2, HEIGHT // 2)
+    screen.blit(_shadow_surface(card.size, 16), (card.x - SHADOW_PAD, card.y - SHADOW_PAD + 6))
+    pygame.draw.rect(screen, PANEL, card, border_radius=16)
+    pygame.draw.rect(screen, BORDER, card, 1, border_radius=16)
+    _text(screen, fonts.head, "Controls", TEXT, (card.x + 28, card.y + 20))
+    for i, (keys, what) in enumerate(HELP_ROWS):
+        y = card.y + 66 + i * 34
+        if i % 2 == 0:
+            pygame.draw.rect(screen, (44, 43, 40), (card.x + 14, y - 5, card.width - 28, 32), border_radius=6)
+        _text(screen, fonts.coord, keys, GREEN, (card.x + 28, y + 1))
+        _text(screen, fonts.small, what, DIM, (card.x + 224, y), width=card.width - 248)
+    _text(screen, fonts.caption, "Press H, Esc or click to close", MUTED, (card.centerx, card.bottom - 26), center=True)
+
+
 def _draw_modal(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
     """Draw the game-over card over the board: a coloured top edge, headline, reason and two buttons."""
     _overlay(screen, pygame.Rect(BOARD_X, BOARD_Y, 8 * SQ, 8 * SQ), (0, 0, 0, 150))
@@ -1146,8 +1207,8 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
     line_h = title_font.get_height() + 2
     for n, line in enumerate(lines):
         _text(screen, title_font, line, TEXT, (PANEL_X, top + n * line_h), width=PANEL_W)
-    keys = "Space pause  ·  D delay  ·  F flip  ·  T theme" if b.pace is not None else \
-        "U undo  ·  R resign  ·  F flip  ·  T theme"
+    keys = "Space pause  ·  D delay  ·  F flip  ·  H help" if b.pace is not None else \
+        "U undo  ·  R resign  ·  F flip  ·  H help"
     _text(screen, fonts.caption, keys, MUTED, (PANEL_X, 54 if len(lines) == 1 else top + 2 * line_h + 2), width=PANEL_W)
     _overline(screen, fonts.label, "Moves", DIM, (MOVES_RECT.x + 18, MOVES_RECT.y + 15))
     hint = fonts.caption.render("click or use ← → to review", True, MUTED)
@@ -1390,10 +1451,23 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                 leave()
                 return False
             can_act = waiting.is_set() and board.outcome is None and board.view is None
+            if board.help_open:   # the shortcuts card takes every key and click until it closes
+                if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_h, pygame.K_ESCAPE, pygame.K_SLASH) or \
+                        ev.type == pygame.MOUSEBUTTONDOWN:
+                    board.help_open = False
+                continue
+            if ev.type == pygame.MOUSEWHEEL:
+                if MOVES_RECT.collidepoint(pygame.mouse.get_pos()) or board.square_at(pygame.mouse.get_pos()) is not None:
+                    board.step(-1 if ev.y > 0 else 1)   # wheel up goes back in the game
+                continue
             if ev.type == pygame.KEYDOWN:
                 if ev.key == pygame.K_ESCAPE:
                     leave()
                     return False
+                if ev.key in (pygame.K_h, pygame.K_SLASH):
+                    board.help_open = True
+                    board.drag = None
+                    continue
                 if ev.key == pygame.K_F11:
                     _toggle_fullscreen()
                 elif ev.key == pygame.K_m:
@@ -1492,6 +1566,8 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         if board.modal_visible():
             _draw_modal(screen, board, fonts)
         _draw_panel(screen, board, fonts, title, waiting_now, sounds.enabled)
+        if board.help_open:
+            _draw_help(screen, fonts)
         pygame.display.flip()
         mouse = pygame.mouse.get_pos()
         over_square = board.square_at(mouse)
