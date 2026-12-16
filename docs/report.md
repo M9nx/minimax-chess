@@ -109,7 +109,7 @@ Every number below was measured on the development machine on 2026-12-17 (Python
 | Perft, deep | `PERFT_DEEP=1 pytest -m perft` | 22 passed, 23 s |
 | python-chess comparison | `pytest -m compare` | 10 passed, 29 s (200 seeded random games, move lists and states compared after every ply) |
 | Tactics | `pytest -m tactics` | passed, 46 s, 18 of 30 solved (floor 15) |
-| Speed | `SPEED_SLACK=1.5 pytest -m speed` | 15 passed, 13 s |
+| Speed | `pytest -m speed` and `SPEED_SLACK=1.5 pytest -m speed` | 15 passed each, 12 s |
 
 An import-guard test fails the build if any file outside `tests/` imports python-chess.
 
@@ -132,13 +132,15 @@ Solved 18 of 30: WAC.001, 003, 004, 005, 006, 008, 009, 010, 011, 012, 016, 020,
 
 ### 5.4 Speed
 
-Slowest answer per level over the five perft positions (start, Kiwipete, positions 4, 5, 6), measured by `tests/test_speed.py`:
+Answer time per level on the five perft positions (start, Kiwipete, positions 4, 5, 6), measured by `tests/test_speed.py` after the search time-margin fix (the search stops 0.1 s before the cap and does not start a depth it cannot finish):
 
-| Level | Slowest answer | Depth reached | Cap |
+| Level | Answer times | Depth reached | Cap |
 | --- | --- | --- | --- |
-| Easy | 0.37 s | 2 | 0.5 s |
-| Medium | 0.45 s | 3 | 1.0 s |
-| Hard | 2.00 to 2.01 s (2.14 s once, on WAC.028) | 4 | 2.0 s |
+| Easy | 0.05 to 0.43 s | 2 | 0.5 s |
+| Medium | 0.06 to 0.47 s | 3 | 1.0 s |
+| Hard | 1.43 to 1.91 s | 4 | 2.0 s |
+
+Hard per position: start 1.90 s, Kiwipete 1.43 s, position 4 1.91 s, position 5 1.90 s, position 6 1.90 s. Before the fix Hard took 2.00 to 2.01 s on all five (2.14 s once, on WAC.028).
 
 ### 5.5 Mode and level matrix
 
@@ -146,15 +148,15 @@ Each cell was run through the real CLI (`run_cli` with `--verbose` output, scrip
 
 | Mode | Level | AI moves | Slowest | Average |
 | --- | --- | --- | --- | --- |
-| Human vs AI | Easy | 12 | 0.3 s | 0.18 s |
-| Human vs AI | Medium | 7 | 0.2 s | 0.11 s |
-| Human vs AI | Hard | 12 | 2.1 s | 2.01 s |
-| AI vs AI | Easy | 12 | 0.1 s | 0.07 s |
-| AI vs AI | Medium | 12 | 0.8 s | 0.23 s |
-| AI vs AI | Hard | 12 | 2.1 s | 1.98 s |
+| Human vs AI | Easy | 5 | 0.2 s | 0.12 s |
+| Human vs AI | Medium | 7 | 0.2 s | 0.13 s |
+| Human vs AI | Hard | 12 | 2.1 s | 1.77 s |
+| AI vs AI | Easy | 12 | 0.1 s | 0.09 s |
+| AI vs AI | Medium | 12 | 0.7 s | 0.24 s |
+| AI vs AI | Hard | 12 | 1.9 s | 1.88 s |
 | Human vs Human | no AI | n/a | n/a | n/a |
 
-Hard answers in about 2.0 to 2.1 s, so "no move above 2 s" holds only to within the 0.1 s overshoot described in section 7. Human vs Human has no AI; it is covered by `tests/test_session.py`. The Human vs AI Medium row ended at 7 moves because the scripted human ran out of moves. The `--ascii` flag and the GUI were not part of this matrix.
+Hard answers in 1.9 s on most moves. In this table's run one Human vs AI move showed 2.1 s; three repeat runs of that cell peaked at 1.9, 2.0 and 2.0 s, so an occasional move can land about 0.1 s over the 2.0 s cap. Human vs Human has no AI; it is covered by `tests/test_session.py`. The Human vs AI rows with fewer than 12 moves ended early because the scripted human ran out of legal moves. The `--ascii` flag and the GUI were not part of this matrix.
 
 ## 6. Team roles
 
