@@ -32,6 +32,8 @@ Human vs Human, Human vs AI, and AI vs AI. The AI has three levels:
 | Medium | depth 3, move ordering | 1 s |
 | Hard | iterative deepening up to depth 5 (usually 3 to 4 within the cap), move ordering, transposition table | 2 s |
 
+Rating: about 1285 +/- 145 Elo (95%), from +7 =4 -9 in 20 games against Stockfish 19 at `UCI_Elo=1320`, 2 s per move ([report, section 5.6](docs/report.md#56-rating-against-stockfish)).
+
 ## Run the tests
 
     pip install -r requirements-dev.txt
