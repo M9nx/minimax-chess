@@ -108,6 +108,10 @@ START_COUNTS: Final[dict[str, int]] = dict(zip(PIECE_ORDER, (8, 2, 2, 2, 1, 1)))
 POINTS: Final[dict[str, int]] = dict(zip(PIECE_ORDER, (1, 3, 3, 5, 9, 0)))
 PROMOTION_KEYS: Final[dict[int, str]] = {pygame.K_q: "q", pygame.K_r: "r", pygame.K_b: "b", pygame.K_n: "n"}
 PROMOTION_ORDER: Final[str] = "qrbn"
+DELAYS: Final[tuple[float, ...]] = (0.0, 0.5, 1.0)   # seconds between moves in AI vs AI (the Delay button cycles them)
+LAST_LIGHT: Final[Rgb] = (247, 236, 85)   # the last move's squares: solid fills that stand out on both board colours
+LAST_DARK: Final[Rgb] = (206, 203, 48)
+LAST_EDGE: Final[Rgb] = (214, 160, 0)
 FONT_NAMES: Final[str] = "dejavusans,notosanssymbols2,segoeuisymbol,applesymbols,freeserif,arial"
 
 
@@ -118,10 +122,15 @@ class _Stop(Exception):
 class GuiView:
     """A View that pushes updates to the pygame thread through a queue."""
 
-    def __init__(self, events: queue.Queue, stop: threading.Event | None = None) -> None:  # type: ignore[type-arg]
-        """Create a view that puts ("state" | "message" | "search" | "outcome", ...) tuples on events."""
+    def __init__(self, events: queue.Queue, stop: threading.Event | None = None,  # type: ignore[type-arg]
+                 pace: _Pace | None = None) -> None:
+        """Create a view that puts ("state" | "message" | "search" | "outcome", ...) tuples on events.
+
+        With a pace (AI vs AI), the worker thread waits there after each move: the delay, then while paused.
+        """
         self._events = events
         self._stop = stop
+        self._pace = pace
 
     def _put(self, event: tuple) -> None:  # type: ignore[type-arg]
         """Queue an event, or end the worker thread if the game was abandoned."""
@@ -130,8 +139,10 @@ class GuiView:
         self._events.put(event)
 
     def show_state(self, game: ChessGame, state: State, last_move: Move | None) -> None:
-        """Queue the new position and the move that led to it."""
+        """Queue the new position and the move that led to it, then wait if AI vs AI is paced."""
         self._put(("state", state, last_move))
+        if self._pace is not None:
+            self._pace.wait(self._stop)
 
     def show_message(self, text: str) -> None:
         """Queue a message for the info panel."""
@@ -480,9 +491,20 @@ def _choose(screen: pygame.Surface, clock: pygame.time.Clock, fonts: _Fonts, tit
         clock.tick(FPS)
 
 
-def _menu(screen: pygame.Surface, clock: pygame.time.Clock, fonts: _Fonts) -> tuple[Mode, Level, Color] | None:
-    """Ask for the mode, the level and the colour (only the pages that apply); None if the window was closed."""
-    mode, level, color = Mode.HUMAN_VS_AI, EASY, WHITE
+LEVEL_CARDS: Final[list[tuple[str, str]]] = [
+    ("Easy", "Depth up to 2"),
+    ("Medium", "Depth up to 3, up to 1 s"),
+    ("Hard", "Depth up to 5, up to 2 s")]
+
+
+def _menu(screen: pygame.Surface, clock: pygame.time.Clock,
+          fonts: _Fonts) -> tuple[Mode, Level, Level, Color] | None:
+    """Ask for the mode, the level(s) and the colour (only the pages that apply); None if the window was closed.
+
+    Returns (mode, White's level, Black's level, the human's colour). In Human vs AI both levels are the AI's level.
+    """
+    mode, white_level, black_level, color = Mode.HUMAN_VS_AI, EASY, EASY, WHITE
+    levels = (EASY, MEDIUM, HARD)
     page = "mode"
     while True:
         if page == "mode":
@@ -494,18 +516,22 @@ def _menu(screen: pygame.Surface, clock: pygame.time.Clock, fonts: _Fonts) -> tu
                 return None
             mode = Mode(i + 1)
             page = "level" if mode is not Mode.HUMAN_VS_HUMAN else "done"
-        elif page == "level":
-            i = _choose(screen, clock, fonts, "Choose a level", [
-                ("Easy", "Depth 2, fast, occasionally a weaker move"),
-                ("Medium", "Depth 3, always the best move it finds"),
-                ("Hard", "Depth up to 5, thinks for up to 2 seconds")], back=True)
+        elif page in ("level", "black"):
+            title = "Choose a level"
+            if mode is Mode.AI_VS_AI:
+                title = "White's level" if page == "level" else "Black's level"
+            i = _choose(screen, clock, fonts, title, LEVEL_CARDS, back=True)
             if i is None:
                 return None
             if i == BACK:
-                page = "mode"
+                page = "mode" if page == "level" else "level"
                 continue
-            level = (EASY, MEDIUM, HARD)[i]
-            page = "color" if mode is Mode.HUMAN_VS_AI else "done"
+            if page == "level":
+                white_level = black_level = levels[i]
+                page = "black" if mode is Mode.AI_VS_AI else ("color" if mode is Mode.HUMAN_VS_AI else "done")
+            else:
+                black_level = levels[i]
+                page = "done"
         elif page == "color":
             i = _choose(screen, clock, fonts, "Play as", [
                 ("White", "You move first"), ("Black", "The computer moves first")], back=True)
@@ -517,7 +543,7 @@ def _menu(screen: pygame.Surface, clock: pygame.time.Clock, fonts: _Fonts) -> tu
             color = WHITE if i == 0 else BLACK
             page = "done"
         else:
-            return mode, level, color
+            return mode, white_level, black_level, color
 
 
 # ---- notation -------------------------------------------------------------------------------------------------
@@ -571,6 +597,38 @@ class _Prefs:
     theme: int = 0   # index into THEMES
 
 
+class _Pace:
+    """AI vs AI pacing shared by the window and the worker thread: a pause switch and a delay between moves."""
+
+    def __init__(self, delay: float = 0.5) -> None:
+        """Start running, with the given delay in seconds between moves."""
+        self.delay = delay
+        self.paused = False
+        self.blocked = False   # True while the worker thread is waiting here, so the AI is not thinking
+
+    def toggle_pause(self) -> None:
+        """Pause, or resume; a move already being searched still finishes."""
+        self.paused = not self.paused
+
+    def cycle_delay(self) -> None:
+        """Switch to the next delay in DELAYS (0, 0.5, 1 s, then 0 again)."""
+        nxt = (DELAYS.index(self.delay) + 1) % len(DELAYS) if self.delay in DELAYS else 0
+        self.delay = DELAYS[nxt]
+
+    def wait(self, stop: threading.Event | None) -> None:
+        """Called by the worker thread after each move: sleep the delay, then wait while paused. Ends early on stop."""
+        self.blocked = True
+        try:
+            end = time.monotonic() + self.delay
+            while stop is None or not stop.is_set():
+                if time.monotonic() < end or self.paused:
+                    time.sleep(0.02)
+                else:
+                    return
+        finally:
+            self.blocked = False
+
+
 @dataclass
 class _Drag:
     """A piece that is being dragged with the mouse."""
@@ -613,6 +671,8 @@ class _Board:
     anim: tuple[list[tuple[int, int, str]], float] | None = None   # (slides, start time)
     captured: dict[Color, list[str]] = field(default_factory=lambda: {WHITE: [], BLACK: []})
     lead: int = 0                               # material points White is ahead (negative: Black is ahead)
+    caps: dict[Color, float] = field(default_factory=dict)   # each AI side's time cap, for its think bar
+    pace: _Pace | None = None                   # set in AI vs AI only
 
     def targets(self) -> list[Move]:
         """Return the legal moves of the selected piece."""
@@ -725,7 +785,7 @@ class _Board:
 
     def thinking(self, waiting: bool) -> bool:
         """Return True while the engine is choosing a move."""
-        return not waiting and self.outcome is None
+        return not waiting and self.outcome is None and not (self.pace is not None and self.pace.blocked)
 
     def modal_visible(self) -> bool:
         """Return True once the game-over card should show (a short pause lets the last move finish sliding)."""
@@ -783,10 +843,11 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
         light = (sq % 8 + sq // 8) % 2 == 1
         pygame.draw.rect(screen, bright if light else dusk, rect)
         if last is not None and sq in (last.from_sq, last.to_sq):
-            _overlay(screen, rect, (255, 255, 51, 120))
+            pygame.draw.rect(screen, LAST_LIGHT if light else LAST_DARK, rect)
+            pygame.draw.rect(screen, LAST_EDGE, rect, 3)
         if sq == b.selected:
             _overlay(screen, rect, (255, 255, 51, 170))
-        if in_check and sq == king_sq:
+        if in_check and sq == king_sq and not b.modal_visible():  # no ring under or over the game-over card
             glow = pygame.Surface(rect.size, pygame.SRCALPHA)
             pygame.draw.circle(glow, (*RED, 210), (SQ // 2, SQ // 2), SQ // 2 - 3)
             screen.blit(glow, rect.topleft)
@@ -794,10 +855,10 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
         edge = 7 if b.flip else 0
         ink = dusk if light else bright
         if file == edge:
-            _text(screen, fonts.coord, str(rank + 1), ink, (rect.x + 5, rect.y + 4))
+            _text(screen, fonts.coord, str(rank + 1), ink, (rect.x + 7, rect.y + 5))
         if rank == edge:
             label = fonts.coord.render(FILES[file], True, ink)
-            screen.blit(label, (rect.right - label.get_width() - 5, rect.bottom - label.get_height() - 4))
+            screen.blit(label, (rect.right - label.get_width() - 7, rect.bottom - label.get_height() - 5))
     if waiting and hover is not None and b.outcome is None and b.view is None:
         pygame.draw.rect(screen, (255, 255, 255), b.square_rect(hover), 3)
     slides = b.anim[0] if b.anim is not None else []
@@ -860,8 +921,14 @@ def _draw_modal(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
     _button(screen, fonts.bold, MODAL_CLOSE, "View board")
 
 
+def _tiny_set(small: dict[str, pygame.Surface]) -> dict[str, pygame.Surface]:
+    """Return the small piece surfaces shrunk for the captured-pieces row."""
+    return {p: pygame.transform.smoothscale(s, (max(1, s.get_width() * 2 // 3), max(1, s.get_height() * 2 // 3)))
+            for p, s in small.items()}
+
+
 def _draw_bar(screen: pygame.Surface, b: _Board, fonts: _Fonts, small: dict[str, pygame.Surface], side: Color,
-              y: int, waiting: bool) -> None:
+              y: int, waiting: bool, tiny: dict[str, pygame.Surface] | None = None) -> None:
     """Draw one player bar's content: avatar, name, turn marker, think-time bar, captured pieces and lead."""
     bar = pygame.Rect(BAR_X, y, BAR_W, BAR_H)
     to_move = b.outcome is None and b.state.turn is side
@@ -879,23 +946,29 @@ def _draw_bar(screen: pygame.Surface, b: _Board, fonts: _Fonts, small: dict[str,
         label = "thinking" + "." * (int(time.monotonic() * 2) % 4) if thinking else "to move"
         pygame.draw.circle(screen, GREEN, (avatar.right + 20, y + BAR_H - 14), 5)
         _text(screen, fonts.caption, label, DIM, (avatar.right + 31, y + BAR_H - 23))
-        if thinking and b.cap > 0:  # how much of the AI's time cap has passed
+        cap = b.caps.get(side, b.cap)
+        if thinking and cap > 0:  # how much of the AI's time cap has passed
             track = pygame.Rect(avatar.right + 14, y + BAR_H - 6, 180, 4)
             pygame.draw.rect(screen, (70, 68, 64), track, border_radius=2)
-            share = min(1.0, (time.monotonic() - b.think_t0) / b.cap)
+            share = min(1.0, (time.monotonic() - b.think_t0) / cap)
             pygame.draw.rect(screen, GREEN, (track.x, track.y, int(track.width * share), 4), border_radius=2)
-    x = bar.right - 16
+    right = bar.right - 16
     lead = b.lead if side is WHITE else -b.lead
-    if lead > 0:
+    if lead > 0:  # the material difference sits at the very end of the row
         text = fonts.small.render(f"+{lead}", True, DIM)
-        x -= text.get_width()
-        screen.blit(text, (x, y + BAR_H // 2 - text.get_height() // 2))
-        x -= 10
+        right -= text.get_width()
+        screen.blit(text, (right, y + BAR_H // 2 - text.get_height() // 2))
+        right -= 10
+    icons = tiny if tiny is not None else small
     pieces = b.captured[side]
-    x -= 17 * len(pieces) + 10
-    for i, p in enumerate(pieces):
-        glyph = small[p]
-        screen.blit(glyph, (x + i * 17, y + BAR_H // 2 - glyph.get_height() // 2))
+    if pieces:  # one row of small icons, squeezed together if needed so it never reaches the name or the think bar
+        left = avatar.right + 14 + max(fonts.bold.size(name)[0], 200) + 12
+        width = icons[pieces[0]].get_width()
+        step = max(4, min(width, (right - left - width) // max(1, len(pieces) - 1))) if len(pieces) > 1 else width
+        x = right - (step * (len(pieces) - 1) + width)
+        for i, p in enumerate(pieces):
+            glyph = icons[p]
+            screen.blit(glyph, (x + i * step, y + BAR_H // 2 - glyph.get_height() // 2))
 
 
 ROW_H: Final[int] = 30
@@ -929,8 +1002,14 @@ def _move_cells(b: _Board) -> list[tuple[int, pygame.Rect]]:
 
 def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, waiting: bool, sound_on: bool) -> None:
     """Draw the right-hand panel: heading, move list, status card and the buttons."""
-    _text(screen, fonts.head, title, TEXT, (PANEL_X, 16), width=PANEL_W)
-    _text(screen, fonts.caption, "U undo  ·  R resign  ·  F flip  ·  T theme", MUTED, (PANEL_X, 54), width=PANEL_W)
+    lines, title_font = _title_lines(fonts, title)
+    top = 8 if len(lines) == 2 else 16
+    line_h = title_font.get_height() + 2
+    for n, line in enumerate(lines):
+        _text(screen, title_font, line, TEXT, (PANEL_X, top + n * line_h), width=PANEL_W)
+    keys = "Space pause  ·  D delay  ·  F flip  ·  T theme" if b.pace is not None else \
+        "U undo  ·  R resign  ·  F flip  ·  T theme"
+    _text(screen, fonts.caption, keys, MUTED, (PANEL_X, 54 if len(lines) == 1 else top + 2 * line_h + 2), width=PANEL_W)
     _overline(screen, fonts.label, "Moves", DIM, (MOVES_RECT.x + 18, MOVES_RECT.y + 15))
     hint = fonts.caption.render("click or use ← → to review", True, MUTED)
     screen.blit(hint, (MOVES_RECT.right - hint.get_width() - 18, MOVES_RECT.y + 14))
@@ -958,6 +1037,8 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
     check = b.outcome is None and b.view is None and b.game.in_check(b.state)
     if b.view is not None:
         status, colour, stripe = f"Reviewing move {b.view} of {len(b.moves)}", AMBER, AMBER
+    elif b.pace is not None and b.pace.paused and b.outcome is None:
+        status, colour, stripe = "Paused", AMBER, AMBER
     elif b.outcome is not None:
         status, colour, stripe = b.result_text()[0], GREEN, GREEN
     elif b.pending is not None:
@@ -980,8 +1061,13 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
         _text(screen, fonts.caption, b.message, AMBER, (tx, STATUS_RECT.y + 96), width=PANEL_W - 48)
     can_act = waiting and b.outcome is None and b.view is None
     armed = b.resign_until > time.monotonic()
-    _button(screen, fonts.bold, BTN_UNDO, "Undo", can_act)
-    _button(screen, fonts.bold, BTN_RESIGN, "Sure?" if armed else "Resign", can_act, danger=armed)
+    if b.pace is not None:  # AI vs AI has no human to undo or resign, so these two buttons pace the game
+        _button(screen, fonts.bold, BTN_UNDO, "Resume" if b.pace.paused else "Pause", b.outcome is None,
+                primary=b.pace.paused)
+        _button(screen, fonts.bold, BTN_RESIGN, f"Delay: {b.pace.delay:g} s")
+    else:
+        _button(screen, fonts.bold, BTN_UNDO, "Undo", can_act)
+        _button(screen, fonts.bold, BTN_RESIGN, "Sure?" if armed else "Resign", can_act, danger=armed)
     _button(screen, fonts.bold, BTN_FLIP, "Flip board")
     _button(screen, fonts.bold, BTN_SOUND, "Sound: on" if sound_on else "Sound: off")
     _button(screen, fonts.bold, BTN_NEW, "New game", primary=b.outcome is not None)
@@ -994,13 +1080,38 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
 
 
 # ---- the game window --------------------------------------------------------------------------------------------
-def _player_names(white: object, black: object, mode: Mode, level: Level) -> tuple[str, str]:
-    """Return the names shown in the player bars."""
+def _player_names(white: object, black: object, mode: Mode) -> tuple[str, str]:
+    """Return the names shown in the player bars: "AI · Hard" for an AI player, "You" or the colour for a human."""
     def name(p: object, fallback: str) -> str:
         if isinstance(p, AIPlayer):
-            return f"AI · {level.name}"
+            return f"AI · {p.level.name}"
         return "You" if mode is Mode.HUMAN_VS_AI else fallback
     return name(white, "White"), name(black, "Black")
+
+
+def _game_title(white: object, black: object, mode: Mode) -> str:
+    """Return the heading of the side panel, for example "White: AI Hard  vs  Black: AI Easy"."""
+    def who(p: object, colour: str) -> str:
+        return f"{colour}: AI {p.level.name}" if isinstance(p, AIPlayer) else f"{colour}: Human"
+    if mode is Mode.HUMAN_VS_AI:
+        ai = white if isinstance(white, AIPlayer) else black
+        return f"Human vs AI · {ai.level.name}"  # type: ignore[attr-defined]
+    if mode is Mode.HUMAN_VS_HUMAN:
+        return "White vs Black"
+    return f"{who(white, 'White')}  vs  {who(black, 'Black')}"
+
+
+def _title_lines(fonts: _Fonts, title: str) -> tuple[list[str], pygame.font.Font]:
+    """Return the lines and the font that show title inside the panel width without being cut off.
+
+    A title that does not fit on one line at the heading size is split at "  vs  " into two lines at the smaller size.
+    """
+    if fonts.head.size(title)[0] <= PANEL_W:
+        return [title], fonts.head
+    if "  vs  " in title:
+        left, right = title.split("  vs  ", 1)
+        return [left, "vs  " + right], fonts.bold
+    return [title], fonts.bold
 
 
 def _board_click(board: _Board, send: Callable[[str], None], game: ChessGame, pos: tuple[int, int]) -> bool:
@@ -1056,14 +1167,17 @@ def _drop(board: _Board, send: Callable[[str], None], game: ChessGame, pos: tupl
 
 def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame, mode: Mode, level: Level,
                color: Color, verbose: bool, fonts: _Fonts | None = None, sounds: Sounds | None = None,
-               prefs: _Prefs | None = None) -> bool:
+               prefs: _Prefs | None = None, black_level: Level | None = None) -> bool:
     """Run one game: the session in a worker thread, the pygame loop here.
+
+    level is the AI's level (White's in AI vs AI); black_level is Black's level in AI vs AI (default: the same).
 
     Returns True if the player asked for a new game, False if the window was closed.
     """
     fonts = fonts if fonts is not None else _load_fonts()
     sounds = sounds if sounds is not None else Sounds()
     big, small = _piece_sets(fonts)
+    tiny = _tiny_set(small)
     static = _static_layer()
     events: queue.Queue = queue.Queue()  # type: ignore[type-arg]
     inbox: queue.Queue[str] = queue.Queue()
@@ -1085,16 +1199,22 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         abandoned.set()
         send("quit")
 
-    view = GuiView(events, abandoned)
-    white, black = make_players(mode, level, color, input_fn, view.show_message)
+    pace = _Pace() if mode is Mode.AI_VS_AI else None
+    view = GuiView(events, abandoned, pace)
+    if mode is Mode.AI_VS_AI:  # two separate AI players, each with its own level and its own transposition table
+        white, black = AIPlayer(level, "AI (White)"), AIPlayer(black_level or level, "AI (Black)")
+    else:
+        white, black = make_players(mode, level, color, input_fn, view.show_message)
     session = GameSession(game, white, black, view)
-    names = _player_names(white, black, mode, level)
+    names = _player_names(white, black, mode)
     human = color if mode is Mode.HUMAN_VS_AI else None
     board = _Board(game, human is BLACK, verbose, names, human, level.time_cap, session.state,
-                   prefs=prefs if prefs is not None else _Prefs())
+                   prefs=prefs if prefs is not None else _Prefs(), pace=pace)
+    board.caps = {WHITE: white.level.time_cap if isinstance(white, AIPlayer) else 0.0,
+                  BLACK: black.level.time_cap if isinstance(black, AIPlayer) else 0.0}
     board.apply(("state", session.state, None))
     board.sounds = ["start"]
-    title = f"{names[0]} vs {names[1]}" if mode is not Mode.HUMAN_VS_AI else f"Human vs AI · {level.name}"
+    title = _game_title(white, black, mode)
 
     def worker() -> None:
         try:
@@ -1147,6 +1267,10 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                     board.set_view(0)
                 elif ev.key == pygame.K_END:
                     board.set_view(None)
+                elif pace is not None and ev.key == pygame.K_SPACE:
+                    pace.toggle_pause()
+                elif pace is not None and ev.key == pygame.K_d:
+                    pace.cycle_delay()
                 elif not can_act:
                     continue  # the other keys only count while a human is to move
                 elif board.pending is not None:
@@ -1179,6 +1303,10 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                     board.prefs.theme = (board.prefs.theme + 1) % len(THEMES)
                 elif BTN_FLIP.collidepoint(ev.pos):
                     board.flip = not board.flip
+                elif pace is not None and BTN_UNDO.collidepoint(ev.pos) and board.outcome is None:
+                    pace.toggle_pause()
+                elif pace is not None and BTN_RESIGN.collidepoint(ev.pos):
+                    pace.cycle_delay()
                 elif BTN_UNDO.collidepoint(ev.pos) and can_act:
                     send("undo")
                 elif BTN_RESIGN.collidepoint(ev.pos) and can_act:
@@ -1203,8 +1331,8 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         waiting_now = waiting.is_set()
         screen.blit(static, (0, 0))
         top, bottom = (WHITE, BLACK) if board.flip else (BLACK, WHITE)
-        _draw_bar(screen, board, fonts, small, top, TOP_Y, waiting_now)
-        _draw_bar(screen, board, fonts, small, bottom, BOTTOM_Y, waiting_now)
+        _draw_bar(screen, board, fonts, small, top, TOP_Y, waiting_now, tiny)
+        _draw_bar(screen, board, fonts, small, bottom, BOTTOM_Y, waiting_now, tiny)
         _draw_board(screen, board, fonts, big, waiting_now)
         if board.modal_visible():
             _draw_modal(screen, board, fonts)
@@ -1239,8 +1367,9 @@ def run_gui(verbose: bool = False) -> None:
             choice = _menu(screen, clock, fonts)
             if choice is None:
                 break
-            mode, level, color = choice
-            if not _play_game(screen, clock, ChessGame(), mode, level, color, verbose, fonts, sounds, prefs):
+            mode, level, black_level, color = choice
+            if not _play_game(screen, clock, ChessGame(), mode, level, color, verbose, fonts, sounds, prefs,
+                              black_level):
                 break
     finally:
         pygame.quit()
