@@ -4,11 +4,18 @@ minimax-chess is licensed under the MIT License (see LICENSE).
 
 ## Current status
 
-No third-party code has been adapted yet. The project follows the structure of emilioarango/chess-engine (MIT), and the blocks below are prepared so a notice can be activated as soon as code from either MIT project is adapted. When that happens, add a short comment naming the source next to the adapted code, move the matching block from "Prepared notices" into "Active notices", and list the files it covers.
+No third-party code has been adapted yet. One third-party asset is included: the Chessnut piece set (see Active notices). The project follows the structure of emilioarango/chess-engine (MIT), and the blocks below are prepared so a notice can be activated as soon as code from either MIT project is adapted. When that happens, add a short comment naming the source next to the adapted code, move the matching block from "Prepared notices" into "Active notices", and list the files it covers.
 
 ## Active notices
 
-None.
+### Chessnut piece set (Apache License 2.0)
+Source: https://github.com/LexLuengas/chessnut-pieces
+Copyright 2015 Alexis Luengas
+Used in: minimax_chess/ui/pieces/chessnut/ (wK.svg ... bP.svg), loaded by minimax_chess/ui/gui.py
+What was used: the twelve piece SVG files, unmodified (the GUI resizes them in memory when it loads them).
+Licence: Apache License 2.0, full text in minimax_chess/ui/pieces/chessnut/LICENSE.txt (also
+http://www.apache.org/licenses/LICENSE-2.0). The set was chosen because its licence is compatible with this
+project's MIT licence; it is also one of the piece sets lichess.org ships.
 
 ## Entry template
 

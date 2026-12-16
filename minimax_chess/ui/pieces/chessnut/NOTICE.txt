@@ -1,0 +1,7 @@
+Chessnut piece set
+Copyright 2015 Alexis Luengas
+Source: https://github.com/LexLuengas/chessnut-pieces
+Licence: Apache License 2.0 (LICENSE.txt in this folder)
+
+The twelve SVG files are unmodified copies. The GUI resizes them when it loads them (minimax_chess/ui/gui.py);
+the files themselves are not changed.
