@@ -114,6 +114,9 @@ DELAYS: Final[tuple[float, ...]] = (0.0, 0.5, 1.0)   # seconds between moves in 
 LAST_LIGHT: Final[Rgb] = (247, 236, 85)   # the last move's squares: solid fills that stand out on both board colours
 LAST_DARK: Final[Rgb] = (206, 203, 48)
 LAST_EDGE: Final[Rgb] = (214, 160, 0)
+MARK_RED: Final[tuple[int, int, int, int]] = (235, 97, 80, 205)   # a right-clicked square
+ARROW_COLOURS: Final[dict[str, tuple[int, int, int, int]]] = {   # right-drag arrows: plain, with Shift, with Ctrl
+    "orange": (255, 170, 0, 200), "green": (110, 190, 60, 200), "blue": (60, 150, 235, 200)}
 FONT_NAMES: Final[str] = "dejavusans,notosanssymbols2,segoeuisymbol,applesymbols,freeserif,arial"
 
 
@@ -679,6 +682,9 @@ class _Board:
     next_eval: int | None = None                # the score of the search whose move has not arrived yet
     eval_share: float = 0.5                     # White's share of the evaluation bar as drawn (eases to the target)
     eval_on: bool = True                        # off in Human vs Human, where no AI scores the positions
+    marks: set[int] = field(default_factory=set)            # right-clicked squares
+    arrows: dict[tuple[int, int], str] = field(default_factory=dict)   # (from, to) -> colour name of the arrow
+    right_from: int | None = None               # the square a right-button press started on
 
     def targets(self) -> list[Move]:
         """Return the legal moves of the selected piece."""
@@ -726,6 +732,7 @@ class _Board:
             if len(self.states) > 1:  # the starting position itself makes no sound
                 self.sounds.append(sound_for(self.game, new, move))
         self.next_eval = None
+        self.clear_annotations()
         self.state, self.last_move = new, (move if not undone else None)
         self.legal = self.game.actions(new)
         self.selected = self.pending = self.drag = None
@@ -791,6 +798,23 @@ class _Board:
         self.view = None if index is None else max(0, index)
         self.selected = self.pending = self.drag = self.anim = None
         self._count_material()
+
+    def annotate(self, start: int | None, end: int | None, colour: str = "orange") -> None:
+        """Finish a right-button gesture: on one square it toggles a mark, across two squares it toggles an arrow."""
+        if start is None or end is None:
+            return
+        if start == end:
+            self.marks.symmetric_difference_update({start})
+        elif self.arrows.get((start, end)) == colour:
+            del self.arrows[(start, end)]
+        else:
+            self.arrows[(start, end)] = colour
+
+    def clear_annotations(self) -> None:
+        """Remove every mark and arrow (a left click on the board, or a new position)."""
+        self.marks.clear()
+        self.arrows.clear()
+        self.right_from = None
 
     def shown_eval(self) -> int | None:
         """Return the newest AI score at or before the position on show (White's view), or None if there is none."""
@@ -868,6 +892,8 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
             pygame.draw.rect(screen, LAST_EDGE, rect, 3)
         if sq == b.selected:
             _overlay(screen, rect, (255, 255, 51, 170))
+        if sq in b.marks:
+            _overlay(screen, rect, MARK_RED)
         if in_check and sq == king_sq and not b.modal_visible():  # no ring under or over the game-over card
             glow = pygame.Surface(rect.size, pygame.SRCALPHA)
             pygame.draw.circle(glow, (*RED, 210), (SQ // 2, SQ // 2), SQ // 2 - 3)
@@ -908,6 +934,7 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
             a, c = b.square_rect(src).center, b.square_rect(dst).center
             surf = big[piece]
             screen.blit(surf, surf.get_rect(center=(a[0] + (c[0] - a[0]) * p, a[1] + (c[1] - a[1]) * p)))
+    _draw_arrows(screen, b)
     if b.drag is not None:
         surf = big[b.state.board[b.drag.sq]]
         screen.blit(surf, surf.get_rect(center=b.drag.pos))
@@ -923,6 +950,52 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
                 pygame.draw.rect(screen, (208, 228, 184), rect, border_radius=8)
             piece = p.upper() if white else p
             screen.blit(big[piece], big[piece].get_rect(center=rect.center))
+
+
+def _arrow_shape(a: tuple[float, float], c: tuple[float, float], head: bool,
+                 trim: float = 0.0) -> list[tuple[float, float]]:
+    """Return the outline of a straight arrow from a to c: a shaft, and a pointed head at c if head is True.
+
+    trim shortens the start, so the piece the arrow leaves stays readable.
+    """
+    dx, dy = c[0] - a[0], c[1] - a[1]
+    length = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / length, dy / length
+    a = (a[0] + ux * trim, a[1] + uy * trim)
+    px, py = -uy, ux
+    w, hw, hl = SQ * 0.09, SQ * 0.22, SQ * 0.36   # half shaft width, half head width, head length
+    end = (c[0] - ux * hl, c[1] - uy * hl) if head else (c[0] + ux * w, c[1] + uy * w)
+    left = [(a[0] + px * w, a[1] + py * w), (end[0] + px * w, end[1] + py * w)]
+    right = [(end[0] - px * w, end[1] - py * w), (a[0] - px * w, a[1] - py * w)]
+    if not head:
+        return left + right
+    return left + [(end[0] + px * hw, end[1] + py * hw), c, (end[0] - px * hw, end[1] - py * hw)] + right
+
+
+def _draw_arrows(screen: pygame.Surface, b: _Board) -> None:
+    """Draw the right-drag arrows (and the one being drawn); a knight's arrow bends like the knight's move."""
+    arrows = dict(b.arrows)
+    hover = b.square_at(pygame.mouse.get_pos())
+    if b.right_from is not None and hover is not None and hover != b.right_from:
+        mods = pygame.key.get_mods()
+        arrows.setdefault((b.right_from, hover),
+                          "green" if mods & pygame.KMOD_SHIFT else "blue" if mods & pygame.KMOD_CTRL else "orange")
+    if not arrows:
+        return
+    layer = pygame.Surface((8 * SQ, 8 * SQ), pygame.SRCALPHA)
+    for (src, dst), colour in arrows.items():
+        ra, rc = b.square_rect(src), b.square_rect(dst)
+        a = (ra.centerx - BOARD_X, ra.centery - BOARD_Y)
+        c = (rc.centerx - BOARD_X, rc.centery - BOARD_Y)
+        df, dr = abs(src % 8 - dst % 8), abs(src // 8 - dst // 8)
+        rgba = ARROW_COLOURS[colour]
+        if {df, dr} == {1, 2}:   # a knight's jump: along the long side first, then the turn
+            corner = (c[0], a[1]) if abs(c[0] - a[0]) > abs(c[1] - a[1]) else (a[0], c[1])
+            pygame.draw.polygon(layer, rgba, _arrow_shape(a, corner, head=False, trim=SQ * 0.3))
+            pygame.draw.polygon(layer, rgba, _arrow_shape(corner, c, head=True))
+        else:
+            pygame.draw.polygon(layer, rgba, _arrow_shape(a, c, head=True, trim=SQ * 0.3))
+    screen.blit(layer, (BOARD_X, BOARD_Y))
 
 
 def _draw_modal(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
@@ -1364,6 +1437,8 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                 if BTN_NEW.collidepoint(ev.pos):
                     leave()
                     return True
+                if board.square_at(ev.pos) is not None:
+                    board.clear_annotations()   # a left click on the board wipes the marks and arrows
                 cell = next((i for i, r in _move_cells(board) if r.collidepoint(ev.pos)), None)
                 if cell is not None:
                     board.set_view(cell + 1)
@@ -1388,6 +1463,14 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                         board.selected = sq  # pick it up: it can be dragged, or left selected for a click
                     elif _board_click(board, send, game, ev.pos):
                         sounds.play("illegal")
+            elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 3 and not board.modal_visible():
+                board.drag = None   # a right click while dragging drops the drag, like chess.com
+                board.right_from = board.square_at(ev.pos)
+            elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 3:
+                mods = pygame.key.get_mods()
+                colour = "green" if mods & pygame.KMOD_SHIFT else "blue" if mods & pygame.KMOD_CTRL else "orange"
+                board.annotate(board.right_from, board.square_at(ev.pos), colour)
+                board.right_from = None
             elif ev.type == pygame.MOUSEMOTION and board.drag is not None:
                 board.drag.pos = ev.pos
                 if abs(ev.pos[0] - board.drag.origin[0]) + abs(ev.pos[1] - board.drag.origin[1]) > 6:
