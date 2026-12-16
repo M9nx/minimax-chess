@@ -27,6 +27,35 @@ class EngineError(RuntimeError):
     """An engine died, hung or did not speak UCI."""
 
 
+def option_range(name: str, lines: list[str]) -> tuple[int, int] | None:
+    """Return (min, max) from the engine's 'option name <name> type spin ... min N max M' line, or None if absent."""
+    for line in lines:
+        words = line.split()
+        if words[:3] == ["option", "name", name] and "min" in words and "max" in words:
+            try:
+                return int(words[words.index("min") + 1]), int(words[words.index("max") + 1])
+            except (ValueError, IndexError):
+                return None
+    return None
+
+
+def clamp_option(name: str, value: str, lines: list[str]) -> str:
+    """Return value clamped into the engine's declared range for UCI_Elo (Stockfish's minimum is 1320).
+
+    Any other option, a non-number or an engine that declares no range comes back unchanged.
+    """
+    if name != "UCI_Elo" or not value.lstrip("-").isdigit():
+        return value
+    limits = option_range(name, lines)
+    if limits is None:
+        return value
+    clamped = min(max(int(value), limits[0]), limits[1])
+    if clamped != int(value):
+        print(f"note: UCI_Elo {value} is outside the engine's range {limits[0]} to {limits[1]}; using {clamped}",
+              file=sys.stderr)
+    return str(clamped)
+
+
 class Engine:
     """One UCI engine process: send lines, wait for a reply line that starts with a given word."""
 
@@ -38,9 +67,11 @@ class Engine:
         self.lines: queue.Queue[str | None] = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.send("uci")
-        self.wait("uciok", 30)
+        declared: list[str] = []
+        self.wait("uciok", 30, declared)
         for option in options:
             name, _, value = option.partition("=")
+            value = clamp_option(name, value, declared)
             self.send(f"setoption name {name} value {value}")
         self.send("isready")
         self.wait("readyok", 30)
@@ -61,8 +92,11 @@ class Engine:
         except (BrokenPipeError, OSError) as err:
             raise EngineError(f"{self.command}: engine is gone ({err})") from err
 
-    def wait(self, word: str, seconds: float) -> str:
-        """Return the first output line that starts with word. Raise EngineError on timeout or exit."""
+    def wait(self, word: str, seconds: float, seen: list[str] | None = None) -> str:
+        """Return the first output line that starts with word; every earlier line goes into seen if given.
+
+        Raise EngineError on timeout or exit.
+        """
         end = time.monotonic() + seconds
         while True:
             try:
@@ -73,6 +107,8 @@ class Engine:
                 raise EngineError(f"{self.command}: engine exited")
             if line.startswith(word):
                 return line
+            if seen is not None:
+                seen.append(line)
 
     def new_game(self) -> None:
         """Tell the engine a new game starts and wait until it is ready."""
