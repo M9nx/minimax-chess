@@ -595,6 +595,21 @@ def _slides(board: tuple[str, ...], move: Move) -> list[tuple[int, int, str]]:
     return slides
 
 
+FIGURINES: Final[dict[str, str]] = dict(zip("KQRBN", "♚♛♜♝♞"))   # solid glyphs, drawn in the text colour
+
+
+def figurine(text: str) -> str:
+    """Return a SAN move with its piece letters drawn as chess figurines, for example "Nf3" -> "♘f3", "e8=Q" -> "e8=♕"."""
+    if text.startswith("O-O"):
+        return text
+    if text[:1] in FIGURINES:
+        text = FIGURINES[text[0]] + text[1:]
+    if "=" in text:
+        head, tail = text.split("=", 1)
+        text = head + "=" + FIGURINES.get(tail[:1], tail[:1]) + tail[1:]
+    return text
+
+
 def san(game: ChessGame, before: State, move: Move, after: State) -> str:
     """Return a move in standard algebraic notation (for example Nf3, exd5, O-O, e8=Q+), asking only ChessGame."""
     if move.flag is MoveFlag.CASTLE_KING:
@@ -733,7 +748,7 @@ class _Board:
     evals: list[int | None] = field(default_factory=list)   # evals[i]: the AI's score of states[i], White's view
     next_eval: int | None = None                # the score of the search whose move has not arrived yet
     eval_share: float = 0.5                     # White's share of the evaluation bar as drawn (eases to the target)
-    eval_on: bool = True                        # off in Human vs Human, where no AI scores the positions
+    eval_on: bool = True                        # draw the evaluation bar (level until an AI or a hint scores)
     marks: set[int] = field(default_factory=set)            # right-clicked squares
     arrows: dict[tuple[int, int], str] = field(default_factory=dict)   # (from, to) -> colour name of the arrow
     right_from: int | None = None               # the square a right-button press started on
@@ -765,6 +780,7 @@ class _Board:
             self.hint_busy = False
             if state is self.state and result.move is not None:
                 self.arrows[(result.move.from_sq, result.move.to_sq)] = "green"
+                self.evals[-1] = result.score if state.turn is WHITE else -result.score   # the bar shows it too
                 after = self.game.result(state, result.move)
                 self.message = f"Hint: {san(self.game, state, result.move, after)}  (depth {result.depth})"
         elif kind == "outcome":
@@ -1137,7 +1153,13 @@ def _draw_eval(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
     """Draw the evaluation bar left of the board: White's share from the bottom (from the top when flipped)."""
     rect = pygame.Rect(EVAL_X, BOARD_Y - FRAME, EVAL_W, 8 * SQ + 2 * FRAME)
     score = b.shown_eval()
-    b.eval_share += (eval_share(score) - b.eval_share) * 0.15   # ease toward the new value, frame by frame
+    target, text = eval_share(score), (eval_label(score) if score is not None else "")
+    if b.outcome is not None and b.view is None:   # the finished game: the result, not a score
+        winner = b.outcome.winner
+        target = 0.5 if winner is None else 1.0 if winner is WHITE else 0.0
+        text = "½-½" if winner is None else "1-0" if winner is WHITE else "0-1"
+        score = 0 if winner is None else 1 if winner is WHITE else -1
+    b.eval_share += (target - b.eval_share) * 0.15   # ease toward the new value, frame by frame
     pygame.draw.rect(screen, (64, 62, 58), rect, border_radius=6)
     white_h = int(rect.height * b.eval_share)
     white_rect = pygame.Rect(rect.x, rect.y if b.flip else rect.bottom - white_h, rect.width, white_h)
@@ -1150,7 +1172,6 @@ def _draw_eval(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
     pygame.draw.rect(screen, BORDER, rect, 1, border_radius=6)
     if score is None:
         return
-    text = eval_label(score)
     white_ahead = score >= 0
     label = fonts.label.render(text.lstrip("+-"), True, (40, 40, 40) if white_ahead else (235, 235, 235))
     at_bottom = white_ahead != b.flip   # the number sits at the end of the leading side
@@ -1264,7 +1285,8 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
             pygame.draw.rect(screen, (74, 72, 67) if b.view is None else (88, 112, 70), rect, border_radius=5)
         elif rect.collidepoint(pygame.mouse.get_pos()):
             pygame.draw.rect(screen, (58, 57, 53), rect, border_radius=5)
-        _text(screen, fonts.ui, b.moves[i], TEXT if i == current else (214, 212, 208), (rect.x + 10, rect.y + 4))
+        shown = figurine(b.moves[i]) if fonts.has_glyphs else b.moves[i]
+        _text(screen, fonts.ui, shown, TEXT if i == current else (214, 212, 208), (rect.x + 10, rect.y + 4))
     if rows > _visible_rows():  # a thin scroll indicator on the right edge of the card
         track = pygame.Rect(MOVES_RECT.right - 12, MOVES_RECT.y + ROWS_TOP, 4, _visible_rows() * ROW_H)
         pygame.draw.rect(screen, (58, 57, 53), track, border_radius=2)
@@ -1487,7 +1509,6 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                    prefs=prefs if prefs is not None else _Prefs(), pace=pace)
     board.caps = {WHITE: white.level.time_cap if isinstance(white, AIPlayer) else 0.0,
                   BLACK: black.level.time_cap if isinstance(black, AIPlayer) else 0.0}
-    board.eval_on = mode is not Mode.HUMAN_VS_HUMAN
     board.apply(("state", session.state, None))
     board.sounds = ["start"]
     title = _game_title(white, black, mode)
