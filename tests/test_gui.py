@@ -299,3 +299,20 @@ def test_the_panel_buttons_do_not_overlap() -> None:
         assert a.right <= gui.PANEL_X + gui.PANEL_W and a.bottom <= gui.HEIGHT
         for b in rects[i + 1:]:
             assert not a.colliderect(b)
+
+
+def test_figurines_replace_piece_letters_only() -> None:
+    assert gui.figurine("Nf3") == "♞f3"
+    assert gui.figurine("Bxb5+") == "♝xb5+"
+    assert gui.figurine("exd8=Q#") == "exd8=♛#"
+    assert gui.figurine("e4") == "e4"
+    assert gui.figurine("O-O-O") == "O-O-O"
+
+
+def test_a_hint_scores_the_position_for_the_bar() -> None:
+    from minimax_chess.ai.search import SearchResult
+    board = new_board()
+    play(board, "e2e4", None)
+    move = next(m for m in board.legal if board.game.move_to_uci(m) == "e7e5")
+    board.apply(("hint", board.state, SearchResult(move, 30, 4, 500, 0.2)))   # Black's view: +0.3 for Black
+    assert board.shown_eval() == -30
