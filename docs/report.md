@@ -172,9 +172,20 @@ All commits were made from the M9nx account.
 
 ## 7. Known limits
 
-- Hard reaches depth 4 in 2 s on most positions (the preset allows 5), and it can overshoot the 2.0 s cap by a few hundredths of a second (up to 2.14 s seen on WAC.028). The speed tests allow 0.1 s of margin for this.
+- Hard searches up to depth 5, usually 3 to 4 within the 2 s cap. Easy sometimes returns its depth 1 move on heavy positions (its depth 2 needs about 0.4 to 0.5 s from a cold start), which is fine for the weakest level.
 - No quiescence search and no check extension, so tactics deeper than the horizon are missed; Hard solves 18 of the first 30 WAC positions, and misses for example WAC.002 and WAC.018 even when it finishes depth 5 quickly.
 - The evaluation has no mobility, king safety or pawn structure terms.
 - The GUI was checked headlessly (scripted events, screenshots) and the manual 3x3 matrix below was run through the CLI with scripted input, not by hand on the demo laptop. Window scaling needs a real display.
 - A rating estimate against Stockfish (`tools/match.py`, `tools/rating.py`) has not been run yet.
 - Lichess puzzles and Texel tuning were left out.
+
+## 8. References
+
+- Russell and Norvig, *Artificial Intelligence: A Modern Approach*, "Adversarial Search and Games": Minimax and alpha-beta pruning.
+- Chess Programming Wiki (CC BY-SA 3.0): PeSTO's Evaluation Function (tables by Ronald Friederich, used in `ai/pst.py`), the Simplified Evaluation Function, and the Perft Results page (every perft count in `tests/data/perft.txt`).
+- Win At Chess (WAC) positions from jdart1/arasan-chess, `tests/wacnew.epd` (MIT terms, Jon Dart): downloaded by `scripts/fetch_test_data.py`, never committed.
+- `quiet-labeled.epd` from KierenP/ChessTrainingSets (MIT): downloaded for optional tuning, never committed.
+- emilioarango/chess-engine (MIT): the project structure was inspired by it; no code was adapted (see `THIRD_PARTY_NOTICES.md`).
+- ChessHarness (https://github.com/Fingolfin7/ChessHarness): the idea of a local rating arena only; no code taken.
+- python-chess (GPL-3.0): test oracle in `tests/` only, never part of the game.
+- Stockfish (GPL-3.0): a rating opponent for `tools/match.py` on the developer's machine only; not included in the repository.

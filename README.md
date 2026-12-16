@@ -30,7 +30,7 @@ Human vs Human, Human vs AI, and AI vs AI. The AI has three levels:
 | --- | --- | --- |
 | Easy | depth 2, plays any move within 0.5 pawn of the best | 0.5 s |
 | Medium | depth 3, move ordering | 1 s |
-| Hard | iterative deepening up to depth 5 (usually 4), move ordering, transposition table | 2 s |
+| Hard | iterative deepening up to depth 5 (usually 3 to 4 within the cap), move ordering, transposition table | 2 s |
 
 ## Run the tests
 
@@ -76,11 +76,15 @@ All commits were made from the M9nx account.
 
 ## Credits
 
-- Piece-square tables: PeSTO by Ronald Friederich and the Simplified Evaluation Function, both from the Chess Programming Wiki.
-- Perft node counts from the Chess Programming Wiki perft results page.
+- Piece-square tables: PeSTO by Ronald Friederich and the Simplified Evaluation Function, both via the Chess Programming Wiki (CC BY-SA 3.0).
+- Perft node counts from the Chess Programming Wiki perft results page (CC BY-SA 3.0).
 - Project structure inspired by emilioarango/chess-engine (MIT, notice in `THIRD_PARTY_NOTICES.md`).
-- Testing setup inspired by ChessHarness (https://github.com/Fingolfin7/ChessHarness). No code was taken from it.
-- Tactics tests use the Win At Chess suite (jdart1/arasan-chess); `quiet-labeled.epd` is only fetched for optional tuning. See `tests/data/README.md` for sources.
+- Testing setup inspired by ChessHarness (https://github.com/Fingolfin7/ChessHarness): the idea only, no code was taken from it.
+- Win At Chess positions from jdart1/arasan-chess (`tests/wacnew.epd`, MIT terms, Jon Dart): downloaded by `scripts/fetch_test_data.py`, not committed.
+- `quiet-labeled.epd` from KierenP/ChessTrainingSets (MIT): downloaded for optional tuning, not committed. See `tests/data/README.md` for sources.
+- python-chess (GPL-3.0): used only in `tests/` as an accuracy reference, never in the game.
+- Stockfish (GPL-3.0): only a rating opponent for `tools/match.py` on the developer's machine, not included.
+- Russell and Norvig, *Artificial Intelligence: A Modern Approach*, "Adversarial Search and Games": the Minimax and alpha-beta pseudocode the search follows.
 
 ## Licence
 
