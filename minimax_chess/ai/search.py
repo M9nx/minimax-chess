@@ -51,6 +51,8 @@ class SearchResult:
 
 _MATE_ZONE: Final[int] = MATE - 1000  # scores beyond this are forced mates
 _CHECK_MASK: Final[int] = 63  # the deadline is checked when the node count is a multiple of 64
+_MARGIN: Final[float] = 0.1  # stop this long before time_cap, because a node check, an unwind or a late check costs time
+_MARGIN_SHARE: Final[float] = 0.1  # but never more than this share of a short cap
 
 
 def _to_tt(v: int, ply: int) -> int:
@@ -221,18 +223,25 @@ class Searcher:
         self.ai_player = self.game.player(state)
         self.nodes = 0
         self.killers.clear()
-        self._deadline = Deadline(self.level.time_cap, self.clock)
+        cap = self.level.time_cap
+        self._deadline = Deadline(max(0.0, cap - min(_MARGIN, _MARGIN_SHARE * cap)), self.clock)
         moves = self.game.actions(state)
         if not moves:
             return SearchResult(None, 0, 0, 0, self.clock() - start)
         best, best_v, scored, finished = moves[0], 0, [], 0
+        last_took = 0.0  # how long the previous depth took
         for depth in range(1, self.level.max_depth + 1):
+            left = self._deadline.remaining()
+            if depth > 2 and 0 < left < last_took:
+                break  # each depth costs more than the one before, so this one cannot finish in the time left
             self._check_time = depth > 1  # depth 1 always finishes, so a move always exists
+            depth_start = self.clock()
             try:
                 m, v, sc = self._search_root(state, depth, best)
             except TimeUp:
                 break  # drop the unfinished depth
             best, best_v, scored, finished = m, v, sc, depth
+            last_took = self.clock() - depth_start
             if abs(best_v) >= _MATE_ZONE or len(moves) == 1:
                 break  # a forced mate was found, or there is nothing to choose
         if self.level.random_margin > 0 and scored:
