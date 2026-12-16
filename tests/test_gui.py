@@ -252,3 +252,50 @@ def test_run_gui_starts_a_rematch_without_the_menu(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(gui, "_play_game", fake_play)
     gui.run_gui()
     assert games == [(Mode.AI_VS_AI, HARD, EASY, WHITE), (Mode.AI_VS_AI, EASY, HARD, BLACK)]
+
+
+# ---- step and hint -----------------------------------------------------------------------------------------------
+def test_step_lets_one_move_through_while_paused() -> None:
+    pace = gui._Pace(delay=0.0)
+    pace.step()                      # not paused: a step means nothing
+    assert not pace.step_once
+    pace.toggle_pause()
+    pace.step()
+    stop = threading.Event()
+    t0 = time.monotonic()
+    pace.wait(stop)                  # returns at once thanks to the step
+    assert time.monotonic() - t0 < 0.5 and pace.paused and not pace.step_once
+    done = threading.Event()
+    threading.Thread(target=lambda: (pace.wait(stop), done.set()), daemon=True).start()
+    assert not done.wait(0.3)        # the next wait holds again
+    stop.set()
+    assert done.wait(1.0)
+
+
+def test_a_hint_draws_a_green_arrow_and_names_the_move() -> None:
+    from minimax_chess.ai.search import SearchResult
+    board = new_board()
+    move = next(m for m in board.legal if board.game.move_to_uci(m) == "g1f3")
+    board.hint_busy = True
+    board.apply(("hint", board.state, SearchResult(move, 20, 3, 500, 0.2)))
+    assert not board.hint_busy
+    assert board.arrows == {(move.from_sq, move.to_sq): "green"}
+    assert board.message.startswith("Hint: Nf3")
+
+
+def test_a_stale_hint_is_ignored() -> None:
+    from minimax_chess.ai.search import SearchResult
+    board = new_board()
+    old = board.state
+    move = next(m for m in board.legal if board.game.move_to_uci(m) == "g1f3")
+    play(board, "e2e4", None)        # the position changed while the hint was searching
+    board.apply(("hint", old, SearchResult(move, 20, 3, 500, 0.2)))
+    assert board.arrows == {} and board.message == ""
+
+
+def test_the_panel_buttons_do_not_overlap() -> None:
+    rects = [gui.BTN_UNDO, gui.BTN_RESIGN, gui.BTN_HINT, gui.BTN_FLIP, gui.BTN_NEW, gui.BTN_SOUND, gui.BTN_THEME]
+    for i, a in enumerate(rects):
+        assert a.right <= gui.PANEL_X + gui.PANEL_W and a.bottom <= gui.HEIGHT
+        for b in rects[i + 1:]:
+            assert not a.colliderect(b)

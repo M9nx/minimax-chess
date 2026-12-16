@@ -21,7 +21,8 @@ from typing import Final
 import pygame
 
 from minimax_chess.ai.levels import EASY, HARD, MEDIUM, Level
-from minimax_chess.ai.search import MATE, SearchResult
+from minimax_chess.ai.search import MATE, SearchResult, alphabeta_search
+from minimax_chess.ai.tt import TranspositionTable
 from minimax_chess.app.session import GameSession, Mode, make_players
 from minimax_chess.core.game import ChessGame
 from minimax_chess.core.types import (
@@ -67,10 +68,12 @@ STATUS_RECT: Final[pygame.Rect] = pygame.Rect(PANEL_X, 468, PANEL_W, 118)
 BTN_W: Final[int] = (PANEL_W - 10) // 2
 BTN_UNDO: Final[pygame.Rect] = pygame.Rect(PANEL_X, 600, BTN_W, 50)
 BTN_RESIGN: Final[pygame.Rect] = pygame.Rect(PANEL_X + BTN_W + 10, 600, BTN_W, 50)
-BTN_FLIP: Final[pygame.Rect] = pygame.Rect(PANEL_X, 660, BTN_W, 50)
-BTN_SOUND: Final[pygame.Rect] = pygame.Rect(PANEL_X + BTN_W + 10, 660, BTN_W, 50)
+BTN_HINT: Final[pygame.Rect] = pygame.Rect(PANEL_X, 660, BTN_W, 50)        # Hint, or Step in AI vs AI
+BTN_FLIP: Final[pygame.Rect] = pygame.Rect(PANEL_X + BTN_W + 10, 660, BTN_W, 50)
 BTN_NEW: Final[pygame.Rect] = pygame.Rect(PANEL_X, 720, BTN_W, 50)
-BTN_THEME: Final[pygame.Rect] = pygame.Rect(PANEL_X + BTN_W + 10, 720, BTN_W, 50)
+ICON_W: Final[int] = (BTN_W - 10) // 2
+BTN_SOUND: Final[pygame.Rect] = pygame.Rect(PANEL_X + BTN_W + 10, 720, ICON_W, 50)
+BTN_THEME: Final[pygame.Rect] = pygame.Rect(BTN_SOUND.right + 10, 720, ICON_W, 50)
 MODAL: Final[pygame.Rect] = pygame.Rect(BOARD_X + 4 * SQ - 210, BOARD_Y + 4 * SQ - 165, 420, 330)
 MODAL_REMATCH: Final[pygame.Rect] = pygame.Rect(MODAL.x + 24, MODAL.bottom - 146, MODAL.width - 48, 52)
 MODAL_NEW: Final[pygame.Rect] = pygame.Rect(MODAL.x + 24, MODAL.bottom - 80, 178, 52)
@@ -118,6 +121,7 @@ LAST_EDGE: Final[Rgb] = (214, 160, 0)
 MARK_RED: Final[tuple[int, int, int, int]] = (235, 97, 80, 205)   # a right-clicked square
 ARROW_COLOURS: Final[dict[str, tuple[int, int, int, int]]] = {   # right-drag arrows: plain, with Shift, with Ctrl
     "orange": (255, 170, 0, 200), "green": (110, 190, 60, 200), "blue": (60, 150, 235, 200)}
+HINT_LEVEL: Final[Level] = HARD   # the search a Hint runs: the strongest level (depth up to 5, at most 2 s)
 FONT_NAMES: Final[str] = "dejavusans,notosanssymbols2,segoeuisymbol,applesymbols,freeserif,arial"
 
 
@@ -646,6 +650,7 @@ class _Pace:
         self.delay = delay
         self.paused = False
         self.blocked = False   # True while the worker thread is waiting here, so the AI is not thinking
+        self.step_once = False  # while paused: let exactly one more move through
 
     def toggle_pause(self) -> None:
         """Pause, or resume; a move already being searched still finishes."""
@@ -656,12 +661,23 @@ class _Pace:
         nxt = (DELAYS.index(self.delay) + 1) % len(DELAYS) if self.delay in DELAYS else 0
         self.delay = DELAYS[nxt]
 
+    def step(self) -> None:
+        """While paused, let the next move be played; the game stays paused after it."""
+        if self.paused:
+            self.step_once = True
+
     def wait(self, stop: threading.Event | None) -> None:
-        """Called by the worker thread after each move: sleep the delay, then wait while paused. Ends early on stop."""
+        """Called by the worker thread after each move: sleep the delay, then wait while paused. Ends early on stop.
+
+        A step (while paused) ends the wait at once, so the next move is searched and played.
+        """
         self.blocked = True
         try:
             end = time.monotonic() + self.delay
             while stop is None or not stop.is_set():
+                if self.paused and self.step_once:
+                    self.step_once = False
+                    return
                 if time.monotonic() < end or self.paused:
                     time.sleep(0.02)
                 else:
@@ -722,6 +738,7 @@ class _Board:
     arrows: dict[tuple[int, int], str] = field(default_factory=dict)   # (from, to) -> colour name of the arrow
     right_from: int | None = None               # the square a right-button press started on
     help_open: bool = False                     # the shortcuts card (H) is on screen
+    hint_busy: bool = False                     # a hint search is running
 
     def targets(self) -> list[Move]:
         """Return the legal moves of the selected piece."""
@@ -743,6 +760,13 @@ class _Board:
             self.stats = f"depth {result.depth}, {result.nodes:,} nodes, {result.elapsed:.1f} s" if self.verbose else ""
             # the search runs before its move arrives, so the side that searched is still the side to move
             self.next_eval = result.score if self.state.turn is WHITE else -result.score
+        elif kind == "hint":   # a hint search finished: show it only if the position has not changed since
+            state, result = event[1], event[2]
+            self.hint_busy = False
+            if state is self.state and result.move is not None:
+                self.arrows[(result.move.from_sq, result.move.to_sq)] = "green"
+                after = self.game.result(state, result.move)
+                self.message = f"Hint: {san(self.game, state, result.move, after)}  (depth {result.depth})"
         elif kind == "outcome":
             self.outcome, self.outcome_t, self.modal_open = event[1], time.monotonic(), True
             self.sounds = [end_sound(event[1], self.human)]  # replaces the move sound of the last move
@@ -1041,8 +1065,8 @@ HELP_ROWS: Final[tuple[tuple[str, str], ...]] = (
     ("Right-drag", "draw an arrow (Shift green, Ctrl blue)"),
     ("Left / Right, wheel", "step through the moves"),
     ("Home / End", "first position / back to the game"),
-    ("U  /  R", "undo  /  resign (press twice)"),
-    ("Space  /  D", "pause  /  delay (AI vs AI)"),
+    ("U  /  R  /  I", "undo  /  resign (press twice)  /  hint"),
+    ("Space  /  D  /  S", "AI vs AI: pause  /  delay  /  one step"),
     ("F  /  T  /  M", "flip  /  theme  /  sound"),
     ("Enter  /  N", "after the game: rematch  /  new game"),
     ("F11  /  Esc", "full screen  /  quit"),
@@ -1284,15 +1308,50 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
     else:
         _button(screen, fonts.bold, BTN_UNDO, "Undo", can_act)
         _button(screen, fonts.bold, BTN_RESIGN, "Sure?" if armed else "Resign", can_act, danger=armed)
+    if b.pace is not None:
+        _button(screen, fonts.bold, BTN_HINT, "Step", b.pace.paused and b.outcome is None and b.view is None)
+    else:
+        _button(screen, fonts.bold, BTN_HINT, "Thinking..." if b.hint_busy else "Hint", can_act and not b.hint_busy)
     _button(screen, fonts.bold, BTN_FLIP, "Flip board")
-    _button(screen, fonts.bold, BTN_SOUND, "Sound: on" if sound_on else "Sound: off")
     _button(screen, fonts.bold, BTN_NEW, "New game", primary=b.outcome is not None)
-    _button(screen, fonts.bold, BTN_THEME, "     " + THEMES[b.prefs.theme][0])
+    _button(screen, fonts.bold, BTN_SOUND, "")
+    _speaker(screen, BTN_SOUND.center, sound_on)
+    _button(screen, fonts.bold, BTN_THEME, "")
     _, bright, dusk = THEMES[b.prefs.theme]  # two little squares show the board colours of the theme
     for k, colour in enumerate((bright, dusk)):
-        pygame.draw.rect(screen, colour, (BTN_THEME.x + 16 + k * 12, BTN_THEME.centery - 10, 15, 20),
+        pygame.draw.rect(screen, colour, (BTN_THEME.centerx - 15 + k * 15, BTN_THEME.centery - 11, 15, 22),
                          border_top_left_radius=4 if k == 0 else 0, border_bottom_left_radius=4 if k == 0 else 0,
                          border_top_right_radius=4 if k == 1 else 0, border_bottom_right_radius=4 if k == 1 else 0)
+    _tooltip(screen, fonts, BTN_SOUND, f"Sound {'on' if sound_on else 'off'}  (M)")
+    _tooltip(screen, fonts, BTN_THEME, f"Board: {THEMES[b.prefs.theme][0]}  (T)")
+    hint_tip = "One move while paused  (S)" if b.pace is not None else f"Suggest a move, {HINT_LEVEL.name} search  (I)"
+    _tooltip(screen, fonts, BTN_HINT, hint_tip)
+
+
+def _speaker(screen: pygame.Surface, center: tuple[int, int], on: bool) -> None:
+    """Draw a small speaker: with sound waves when sound is on, crossed out when it is off."""
+    x, y = center[0] - 10, center[1]
+    pygame.draw.rect(screen, TEXT, (x - 6, y - 5, 6, 10))
+    pygame.draw.polygon(screen, TEXT, [(x, y - 5), (x + 8, y - 11), (x + 8, y + 11), (x, y + 5)])
+    if on:
+        for r in (7, 12):
+            pygame.draw.arc(screen, TEXT, (x + 8 - r, y - r, 2 * r, 2 * r), -0.8, 0.8, 2)
+    else:
+        pygame.draw.line(screen, RED, (x + 12, y - 6), (x + 22, y + 6), 3)
+        pygame.draw.line(screen, RED, (x + 22, y - 6), (x + 12, y + 6), 3)
+
+
+def _tooltip(screen: pygame.Surface, fonts: _Fonts, rect: pygame.Rect, text: str) -> None:
+    """Draw a small dark label above rect while the mouse is over it."""
+    if not rect.collidepoint(pygame.mouse.get_pos()):
+        return
+    label = fonts.caption.render(text, True, TEXT)
+    box = label.get_rect().inflate(16, 10)
+    box.midbottom = (rect.centerx, rect.y - 6)
+    box.right = min(box.right, WIDTH - 8)
+    pygame.draw.rect(screen, (20, 19, 18), box, border_radius=6)
+    pygame.draw.rect(screen, BORDER, box, 1, border_radius=6)
+    screen.blit(label, label.get_rect(center=box.center))
 
 
 # ---- the game window --------------------------------------------------------------------------------------------
@@ -1448,6 +1507,20 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
             except queue.Empty:
                 return
 
+    def ask_hint() -> None:
+        """Search the position on show for the side to move in a helper thread; the answer comes back as an event."""
+        if board.hint_busy or board.outcome is not None:
+            return
+        board.hint_busy = True
+        state = board.state
+
+        def search() -> None:
+            tt = TranspositionTable() if HINT_LEVEL.use_tt else None   # a fresh table, never the AI player's
+            result = alphabeta_search(game, state, HINT_LEVEL, tt, random.Random(0))
+            events.put(("hint", state, result))
+
+        threading.Thread(target=search, daemon=True).start()
+
     def resign() -> None:
         """Resign on the second press within three seconds; the first press only arms the button."""
         now = time.monotonic()
@@ -1505,6 +1578,8 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                     pace.toggle_pause()
                 elif pace is not None and ev.key == pygame.K_d:
                     pace.cycle_delay()
+                elif pace is not None and ev.key == pygame.K_s:
+                    pace.step()
                 elif not can_act:
                     continue  # the other keys only count while a human is to move
                 elif board.pending is not None:
@@ -1513,6 +1588,8 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                         send(game.move_to_uci(Move(board.pending[0], board.pending[1], piece)))
                 elif ev.key == pygame.K_u:
                     send("undo")
+                elif ev.key == pygame.K_i:
+                    ask_hint()
                 elif ev.key == pygame.K_r:
                     resign()
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
@@ -1543,6 +1620,11 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                     board.prefs.theme = (board.prefs.theme + 1) % len(THEMES)
                 elif BTN_FLIP.collidepoint(ev.pos):
                     board.flip = not board.flip
+                elif BTN_HINT.collidepoint(ev.pos):
+                    if pace is not None:
+                        pace.step()
+                    elif can_act:
+                        ask_hint()
                 elif pace is not None and BTN_UNDO.collidepoint(ev.pos) and board.outcome is None:
                     pace.toggle_pause()
                 elif pace is not None and BTN_RESIGN.collidepoint(ev.pos):
@@ -1594,7 +1676,8 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         over_square = board.square_at(mouse)
         hand = board.drag is not None or any(
             r.collidepoint(mouse) for r in ((MODAL_REMATCH, MODAL_NEW, MODAL_CLOSE) if board.modal_visible()
-                                            else (BTN_UNDO, BTN_RESIGN, BTN_FLIP, BTN_SOUND, BTN_NEW, BTN_THEME))) or any(
+                                            else (BTN_UNDO, BTN_RESIGN, BTN_HINT, BTN_FLIP, BTN_SOUND, BTN_NEW,
+                                                  BTN_THEME))) or any(
             r.collidepoint(mouse) for _, r in _move_cells(board))
         if not hand and waiting_now and board.outcome is None and over_square is not None:
             hand = (any(m.from_sq == over_square for m in board.legal)
