@@ -2,20 +2,23 @@
 # The GUI is a thin front end: the session runs in a worker thread, GuiView sends its updates to the
 # pygame main loop through a queue, and a second queue carries the player's clicks and keys back as text
 # (for example "e2e4") through the HumanPlayer's input_fn. The GUI only highlights what game.actions returns.
-# Pieces are Unicode glyphs from a system font (letters if the font lacks them) and every sound is
-# synthesised here from sine waves and noise, so the repository holds no image, font or audio file.
+# Pieces are the Chessnut SVG set (Apache-2.0, by Alexis Luengas, in ui/pieces/chessnut with its licence), with
+# Unicode glyphs from a system font as the fallback (P switches). Every sound is synthesised here from sine waves.
 from __future__ import annotations
 
 import argparse
+import io
 import math
 import os
 import queue
 import random
+import re
 import threading
 import time
 from array import array
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Final
 
 import pygame
@@ -123,6 +126,8 @@ MARK_RED: Final[tuple[int, int, int, int]] = (235, 97, 80, 205)   # a right-clic
 ARROW_COLOURS: Final[dict[str, tuple[int, int, int, int]]] = {   # right-drag arrows: plain, with Shift, with Ctrl
     "orange": (255, 170, 0, 200), "green": (110, 190, 60, 200), "blue": (60, 150, 235, 200)}
 HINT_LEVEL: Final[Level] = HARD   # the search a Hint runs: the strongest level (depth up to 5, at most 2 s)
+PIECE_DIR: Final[Path] = Path(__file__).parent / "pieces" / "chessnut"   # the SVG piece set and its licence
+PIECE_STYLES: Final[tuple[str, ...]] = ("Chessnut", "Glyphs")
 FONT_NAMES: Final[str] = "dejavusans,notosanssymbols2,segoeuisymbol,applesymbols,freeserif,arial"
 
 
@@ -333,9 +338,29 @@ def _piece_surface(font: pygame.font.Font, glyphs: bool, piece: str) -> pygame.S
     return surf
 
 
-def _piece_sets(fonts: _Fonts) -> tuple[dict[str, pygame.Surface], dict[str, pygame.Surface]]:
-    """Return the large and the small surface of every piece letter."""
+def _svg_piece(piece: str, size: int) -> pygame.Surface:
+    """Load one Chessnut SVG piece rendered at size x size pixels (the file's width and height are set on loading)."""
+    name = ("w" if piece.isupper() else "b") + piece.upper() + ".svg"
+    data = (PIECE_DIR / name).read_bytes()
+    data = re.sub(rb'width="[^"]*"', f'width="{size}px"'.encode(), data, count=1)
+    data = re.sub(rb'height="[^"]*"', f'height="{size}px"'.encode(), data, count=1)
+    return pygame.image.load(io.BytesIO(data), name)
+
+
+def _piece_sets(fonts: _Fonts, style: str = "Chessnut") -> tuple[dict[str, pygame.Surface], dict[str, pygame.Surface]]:
+    """Return the large and the small surface of every piece letter, in the style asked for.
+
+    "Chessnut" uses the SVG set; if it cannot be loaded (no SVG support in this pygame build, or files missing), the
+    glyph pieces are used instead, so the GUI always starts.
+    """
     letters = WHITE_PIECES + BLACK_PIECES
+    if style == "Chessnut":
+        try:
+            big = {p: _svg_piece(p, int(SQ * 0.86)) for p in letters}
+            small = {p: _svg_piece(p, 32) for p in letters}
+            return big, small
+        except (pygame.error, OSError):
+            pass
     big = {p: _piece_surface(fonts.piece, fonts.has_glyphs, p) for p in letters}
     small = {p: _piece_surface(fonts.small_piece, fonts.has_glyphs, p) for p in letters}
     return big, small
@@ -654,6 +679,7 @@ class _Prefs:
     """Settings that last for the whole run of the window."""
     theme: int = 0          # index into THEMES
     rematch: bool = False   # set when the game ended with Rematch: the next game skips the menu
+    pieces: int = 0         # index into PIECE_STYLES
 
 
 def rematch_choice(choice: tuple[Mode, Level, Level, Color]) -> tuple[Mode, Level, Level, Color]:
@@ -1099,7 +1125,7 @@ HELP_ROWS: Final[tuple[tuple[str, str], ...]] = (
     ("Home / End", "first position / back to the game"),
     ("U  /  R  /  I", "undo  /  resign (press twice)  /  hint"),
     ("Space  /  D  /  S", "AI vs AI: pause  /  delay  /  one step"),
-    ("F  /  T  /  M", "flip  /  theme  /  sound"),
+    ("F  /  T  /  P  /  M", "flip  /  board  /  pieces  /  sound"),
     ("Enter  /  N", "after the game: rematch  /  new game"),
     ("F11  /  Esc", "full screen  /  quit"),
 )
@@ -1225,10 +1251,9 @@ def _draw_bar(screen: pygame.Surface, b: _Board, fonts: _Fonts, small: dict[str,
     if to_move:  # the side to move gets a green outline
         pygame.draw.rect(screen, GREEN_EDGE, bar, 2, border_radius=10)
     avatar = pygame.Rect(bar.x + 10, y + 5, BAR_H - 10, BAR_H - 10)
-    pygame.draw.rect(screen, (240, 240, 236) if side is WHITE else (64, 62, 58), avatar, border_radius=7)
-    if fonts.has_glyphs:
-        glyph = small["K" if side is WHITE else "k"]
-        screen.blit(glyph, glyph.get_rect(center=avatar.center))
+    pygame.draw.rect(screen, (72, 70, 66) if side is WHITE else (214, 212, 206), avatar, border_radius=7)
+    glyph = small["K" if side is WHITE else "k"]   # an SVG king, a glyph king, or the letter K
+    screen.blit(glyph, glyph.get_rect(center=avatar.center))
     name = b.names[0 if side is WHITE else 1]
     _text(screen, fonts.bold, name, TEXT, (avatar.right + 14, y + 3))
     if to_move:
@@ -1505,7 +1530,8 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
     """
     fonts = fonts if fonts is not None else _load_fonts()
     sounds = sounds if sounds is not None else Sounds()
-    big, small = _piece_sets(fonts)
+    prefs = prefs if prefs is not None else _Prefs()
+    big, small = _piece_sets(fonts, PIECE_STYLES[prefs.pieces])
     tiny = _tiny_set(small)
     static = _static_layer()
     events: queue.Queue = queue.Queue()  # type: ignore[type-arg]
@@ -1538,7 +1564,7 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
     names = _player_names(white, black, mode)
     human = color if mode is Mode.HUMAN_VS_AI else None
     board = _Board(game, human is BLACK, verbose, names, human, level.time_cap, session.state,
-                   prefs=prefs if prefs is not None else _Prefs(), pace=pace)
+                   prefs=prefs, pace=pace)
     board.caps = {WHITE: white.level.time_cap if isinstance(white, AIPlayer) else 0.0,
                   BLACK: black.level.time_cap if isinstance(black, AIPlayer) else 0.0}
     board.apply(("state", session.state, None))
@@ -1617,6 +1643,10 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                     sounds.toggle()
                 elif ev.key == pygame.K_f:
                     board.flip = not board.flip
+                elif ev.key == pygame.K_p:   # switch the piece set
+                    prefs.pieces = (prefs.pieces + 1) % len(PIECE_STYLES)
+                    big, small = _piece_sets(fonts, PIECE_STYLES[prefs.pieces])
+                    tiny = _tiny_set(small)
                 elif ev.key == pygame.K_t:
                     board.prefs.theme = (board.prefs.theme + 1) % len(THEMES)
                 elif ev.key == pygame.K_LEFT:

@@ -340,3 +340,23 @@ def test_the_game_over_card_draws_while_fading_in_and_after(fonts: gui._Fonts) -
     board.outcome_t = time.monotonic() - 2.0      # fully in
     gui._draw_modal(screen, board, fonts)
     assert screen.get_at(gui.MODAL_REMATCH.center)[:3] != (0, 0, 0)
+
+
+# ---- piece sets --------------------------------------------------------------------------------------------------
+def test_the_chessnut_set_ships_with_its_licence() -> None:
+    names = {p.name for p in gui.PIECE_DIR.iterdir()}
+    assert {c + k + ".svg" for c in "wb" for k in "KQRBNP"} <= names
+    assert {"LICENSE.txt", "COPYRIGHT.txt", "NOTICE.txt"} <= names
+
+
+def test_both_piece_styles_give_all_twelve_pieces(fonts: gui._Fonts) -> None:
+    for style in gui.PIECE_STYLES:
+        big, small = gui._piece_sets(fonts, style)
+        assert set(big) == set(small) == set("KQRBNPkqrbnp")
+        assert big["K"].get_width() > small["K"].get_width()
+
+
+def test_missing_svgs_fall_back_to_glyphs(fonts: gui._Fonts, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(gui, "PIECE_DIR", tmp_path)          # an empty folder: no SVG files
+    big, _ = gui._piece_sets(fonts, "Chessnut")
+    assert set(big) == set("KQRBNPkqrbnp")
