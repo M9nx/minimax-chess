@@ -178,3 +178,33 @@ def test_undo_drops_the_scores_of_the_undone_positions() -> None:
     play(board, "e7e5", 25)
     board.apply(("state", start, None))   # the session went back to the start
     assert board.evals == [None]
+
+
+# ---- right-click marks and arrows ------------------------------------------------------------------------------
+def test_right_click_toggles_a_mark_and_right_drag_toggles_an_arrow() -> None:
+    board = new_board()
+    board.annotate(12, 12)
+    assert board.marks == {12}
+    board.annotate(12, 12)
+    assert board.marks == set()
+    board.annotate(6, 21)                  # g1 to f3
+    board.annotate(12, 28, "green")        # e2 to e4
+    assert board.arrows == {(6, 21): "orange", (12, 28): "green"}
+    board.annotate(6, 21)                  # the same arrow again removes it
+    board.annotate(12, 28, "blue")         # another colour replaces it
+    assert board.arrows == {(12, 28): "blue"}
+    board.annotate(None, 28)               # a press that started off the board does nothing
+    assert board.arrows == {(12, 28): "blue"}
+
+
+def test_a_new_position_clears_the_annotations() -> None:
+    board = new_board()
+    board.annotate(12, 12)
+    board.annotate(12, 28)
+    play(board, "e2e4", None)
+    assert board.marks == set() and board.arrows == {}
+
+
+def test_arrow_shape_has_a_head_only_when_asked() -> None:
+    assert len(gui._arrow_shape((0, 0), (0, 200), head=True)) == 7
+    assert len(gui._arrow_shape((0, 0), (0, 200), head=False)) == 4
