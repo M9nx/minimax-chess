@@ -122,6 +122,7 @@ DELAYS: Final[tuple[float, ...]] = (0.0, 0.5, 1.0)   # seconds between moves in 
 LAST_LIGHT: Final[Rgb] = (247, 236, 85)   # the last move's squares: solid fills that stand out on both board colours
 LAST_DARK: Final[Rgb] = (206, 203, 48)
 LAST_EDGE: Final[Rgb] = (214, 160, 0)
+PREMOVE_TINT: Final[tuple[int, int, int, int]] = (52, 84, 150, 120)   # the squares of a waiting premove
 MARK_RED: Final[tuple[int, int, int, int]] = (235, 97, 80, 205)   # a right-clicked square
 ARROW_COLOURS: Final[dict[str, tuple[int, int, int, int]]] = {   # right-drag arrows: plain, with Shift, with Ctrl
     "orange": (255, 170, 0, 200), "green": (110, 190, 60, 200), "blue": (60, 150, 235, 200)}
@@ -673,6 +674,56 @@ def san(game: ChessGame, before: State, move: Move, after: State) -> str:
     return text + ("+" if game.in_check(after) else "")
 
 
+# ---- premoves ---------------------------------------------------------------------------------------------------
+_KNIGHT_STEPS: Final[tuple[tuple[int, int], ...]] = ((1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2))
+_KING_STEPS: Final[tuple[tuple[int, int], ...]] = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))
+
+
+def premove_targets(board: tuple[str, ...], sq: int) -> set[int]:
+    """Return the squares a premove of the piece on sq may aim at: where its pattern reaches on an otherwise empty board.
+
+    This only decides what the GUI offers while the opponent thinks (lichess does the same). Whether the premove is
+    played is decided later by game.actions, once it is really this side's turn.
+    """
+    piece = board[sq]
+    if piece == EMPTY:
+        return set()
+    kind, white = piece.lower(), piece.isupper()
+    f, r = sq % 8, sq // 8
+    out: set[int] = set()
+
+    def add(df: int, dr: int) -> bool:
+        nf, nr = f + df, r + dr
+        if 0 <= nf < 8 and 0 <= nr < 8:
+            out.add(nr * 8 + nf)
+            return True
+        return False
+
+    if kind == "n":
+        for df, dr in _KNIGHT_STEPS:
+            add(df, dr)
+    elif kind == "k":
+        for df, dr in _KING_STEPS:
+            add(df, dr)
+        if f == 4 and r == (0 if white else 7):   # castling squares from the starting square
+            add(2, 0)
+            add(-2, 0)
+    elif kind == "p":
+        step = 1 if white else -1
+        add(0, step)
+        add(-1, step)
+        add(1, step)
+        if r == (1 if white else 6):
+            add(0, 2 * step)
+    else:
+        rays = {"r": _KING_STEPS[0::2], "b": _KING_STEPS[1::2], "q": _KING_STEPS}[kind]
+        for df, dr in rays:
+            k = 1
+            while add(df * k, dr * k):
+                k += 1
+    return out
+
+
 # ---- what the main thread knows about the game ------------------------------------------------------------------
 @dataclass
 class _Prefs:
@@ -739,6 +790,7 @@ class _Drag:
     origin: tuple[int, int]
     pos: tuple[int, int]
     was_selected: bool
+    premove: bool = False      # dragging to set a premove while the opponent thinks
     moved: bool = False
 
 
@@ -786,6 +838,8 @@ class _Board:
     help_open: bool = False                     # the shortcuts card (H) is on screen
     hint_busy: bool = False                     # a hint search is running
     flash: tuple[int, float] | None = None      # (square, start time) of the red flash after an illegal try
+    pre_selected: int | None = None             # the piece picked up for a premove while the AI thinks
+    premove: tuple[int, int] | None = None      # (from, to) to play as soon as it is the human's turn, if legal
 
     def targets(self) -> list[Move]:
         """Return the legal moves of the selected piece."""
@@ -831,6 +885,7 @@ class _Board:
             self.anim = None
             self.outcome = None
             self.sounds.append("undo")
+            self.premove = None
         else:
             if move is not None:
                 self.moves.append(san(self.game, self.state, move, new))
@@ -844,7 +899,7 @@ class _Board:
         self.clear_annotations()
         self.state, self.last_move = new, (move if not undone else None)
         self.legal = self.game.actions(new)
-        self.selected = self.pending = self.drag = None
+        self.selected = self.pending = self.drag = self.pre_selected = None
         self.view = None  # a new position snaps back to the live game
         self.message = ""
         self.think_t0 = time.monotonic()
@@ -925,6 +980,32 @@ class _Board:
             sq = self.state.king_squares[self.state.turn]
         if sq is not None:
             self.flash = (sq, time.monotonic())
+
+    def can_premove(self, waiting: bool) -> bool:
+        """Return True while a premove may be set: Human vs AI, the AI thinking, the live game on show."""
+        return self.human is not None and not waiting and self.outcome is None and self.view is None
+
+    def premove_click(self, sq: int | None) -> None:
+        """Handle a click while the AI thinks: pick up one of the human's pieces, set its premove, or cancel."""
+        own = WHITE_PIECES if self.human is WHITE else BLACK_PIECES
+        if sq is not None and self.pre_selected is not None and sq != self.pre_selected and \
+                sq in premove_targets(self.state.board, self.pre_selected):
+            self.premove, self.pre_selected = (self.pre_selected, sq), None
+        elif sq is not None and self.state.board[sq] in own and sq != self.pre_selected:
+            self.pre_selected, self.premove = sq, None
+        else:
+            self.pre_selected = self.premove = None   # a click anywhere else cancels
+
+    def take_premove(self) -> Move | None:
+        """Called when the human is to move: return the premove if it is legal now (a promotion makes a queen).
+
+        The premove is used up either way; an illegal one is dropped silently, as on lichess.
+        """
+        pm, self.premove = self.premove, None
+        if pm is None:
+            return None
+        moves = [m for m in self.legal if (m.from_sq, m.to_sq) == pm]
+        return next((m for m in moves if m.promotion in (None, "q", "Q")), None)
 
     def clear_annotations(self) -> None:
         """Remove every mark and arrow (a left click on the board, or a new position)."""
@@ -1010,6 +1091,10 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
             _overlay(screen, rect, (255, 255, 51, 170))
         if sq in b.marks:
             _overlay(screen, rect, MARK_RED)
+        if b.premove is not None and sq in b.premove:
+            _overlay(screen, rect, PREMOVE_TINT)
+        if sq == b.pre_selected:
+            _overlay(screen, rect, (*PREMOVE_TINT[:3], 150))
         if b.flash is not None and b.flash[0] == sq and now - b.flash[1] < FLASH_SECONDS:
             fade = 1 - (now - b.flash[1]) / FLASH_SECONDS   # strong at once, then fading out
             _overlay(screen, rect, (*RED, int(210 * fade ** 0.7)))
@@ -1038,6 +1123,12 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
         if piece != EMPTY and sq not in hidden:
             surf = big[piece]
             screen.blit(surf, surf.get_rect(center=b.square_rect(sq).center))
+    if b.pre_selected is not None:   # premove targets: hollow blue-grey dots
+        for t in premove_targets(b.state.board, b.pre_selected):
+            rect = b.square_rect(t)
+            layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+            pygame.draw.circle(layer, (*PREMOVE_TINT[:3], 140), (SQ // 2, SQ // 2), SQ // 7)
+            screen.blit(layer, rect.topleft)
     for m in b.targets():
         rect = b.square_rect(m.to_sq)
         layer = pygame.Surface(rect.size, pygame.SRCALPHA)
@@ -1118,7 +1209,7 @@ def _draw_arrows(screen: pygame.Surface, b: _Board) -> None:
 
 
 HELP_ROWS: Final[tuple[tuple[str, str], ...]] = (
-    ("Click or drag", "move a piece"),
+    ("Click or drag", "move a piece (while the AI thinks: premove)"),
     ("Right-click", "mark a square"),
     ("Right-drag", "draw an arrow (Shift green, Ctrl blue)"),
     ("Left / Right, wheel", "step through the moves"),
@@ -1716,6 +1807,12 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                     send("undo")
                 elif BTN_RESIGN.collidepoint(ev.pos) and can_act:
                     resign()
+                elif board.can_premove(waiting.is_set()):
+                    sq = board.square_at(ev.pos)
+                    own = WHITE_PIECES if board.human is WHITE else BLACK_PIECES
+                    if sq is not None and board.state.board[sq] in own and sq != board.pre_selected:
+                        board.drag = _Drag(sq, ev.pos, ev.pos, was_selected=False, premove=True)
+                    board.premove_click(sq)
                 elif can_act:
                     sq = board.square_at(ev.pos)
                     if board.pending is None and sq is not None and any(m.from_sq == sq for m in board.legal):
@@ -1726,6 +1823,7 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                         board.flash_illegal(board.square_at(ev.pos))
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 3 and not board.modal_visible():
                 board.drag = None   # a right click while dragging drops the drag, like chess.com
+                board.premove = board.pre_selected = None   # and cancels a premove, like lichess
                 board.right_from = board.square_at(ev.pos)
             elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 3:
                 mods = pygame.key.get_mods()
@@ -1736,10 +1834,21 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                 board.drag.pos = ev.pos
                 if abs(ev.pos[0] - board.drag.origin[0]) + abs(ev.pos[1] - board.drag.origin[1]) > 6:
                     board.drag.moved = True
+            elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 1 and board.drag is not None and board.drag.premove:
+                drag, board.drag = board.drag, None
+                if drag.moved:
+                    board.premove_click(board.square_at(ev.pos))   # dropped on a target sets the premove
             elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 1 and board.drag is not None:
                 if _drop(board, send, game, ev.pos):
                     sounds.play("illegal")
                     board.flash_illegal(board.square_at(ev.pos))
+        if board.premove is not None and waiting.is_set():
+            drain()   # the worker queues the new position before it waits, so after this the board is current
+        if board.premove is not None and waiting.is_set() and board.outcome is None and board.view is None \
+                and board.state.turn is board.human:
+            move = board.take_premove()   # the AI has moved: play the premove at once if it is still legal
+            if move is not None:
+                send(game.move_to_uci(move))
         for name in board.sounds:
             sounds.play(name)
         board.sounds.clear()
