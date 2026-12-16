@@ -1,33 +1,81 @@
-# Chess 8x8
+# Chess 8x8 AI
 
-A full 8x8 chess game in Python 3.11 where the computer picks every move with classic Minimax plus alpha-beta pruning. It works only through the course game interface (initial state, actions, result, terminal test, utility). Three modes (Human vs AI, AI vs AI, Human vs Human), three levels (Easy, Medium, Hard), each answering in about 2 seconds. A pygame GUI is a bonus.
+A full 8x8 chess game in Python where you play against a computer opponent that picks moves with Minimax and alpha-beta pruning. Made for the AI course by a team of five.
 
-The team writes every chess rule itself. python-chess is used only as a test oracle in `tests/`.
+The computer works only through the course game interface (initial state, actions, result, terminal test, utility). The team wrote every chess rule itself. python-chess is used only as a test oracle in `tests/`.
 
-## Run
+## Run it
 
-```
-pip install -r requirements-dev.txt
-python main.py [--gui] [--ascii] [--verbose]
-make test
-```
+    python -m venv .venv
+    source .venv/bin/activate          (Windows: .venv\Scripts\activate)
+    pip install -r requirements.txt
+    python main.py                     text version
+    python main.py --ascii             plain letters instead of chess symbols
+    python main.py --verbose           show depth, nodes and time of each AI move
+
+The game itself needs no packages. For the pygame window install pygame once, then start it:
+
+    pip install pygame
+    python main.py --gui
+
+Moves are typed as squares, for example `e2e4`, or `e7e8q` to promote to a queen. Other commands: `moves` (list the legal moves), `undo`, `resign`, `quit`.
+
+In the window: click a piece then a square, or drag it; `U` undo, `R` resign (press twice), `F` flip the board, `T` change the board theme, `M` mute, `F11` full screen, `←` `→` `Home` `End` review the moves, `Esc` quit. The window ignores `--ascii`.
+
+## Game modes and levels
+
+Human vs Human, Human vs AI, and AI vs AI. The AI has three levels:
+
+| Level | Search | Time per move |
+| --- | --- | --- |
+| Easy | depth 2, plays any move within 0.5 pawn of the best | 0.5 s |
+| Medium | depth 3, move ordering | 1 s |
+| Hard | iterative deepening up to depth 5 (usually 4), move ordering, transposition table | 2 s |
+
+## Run the tests
+
+    pip install -r requirements-dev.txt
+    pytest                             unit tests
+    python scripts/fetch_test_data.py  downloads the tactics data once
+    pytest -m perft
+    pytest -m compare
+    pytest -m tactics
+    pytest -m speed
+
+`pytest` runs everything that is not skipped; CI runs the unit job with `-m "not tactics and not speed"` because those two have their own jobs. `PERFT_DEEP=1 pytest -m perft` adds the slow perft depths. `SPEED_SLACK=1.5 pytest -m speed` is what CI uses.
 
 ## Project layout
 
-Five layers, each calling only the layer below. They live inside the `minimax_chess/` package:
+The layers live in the `minimax_chess/` package, and each one calls only the layer below it.
 
 | Layer | Folder | Job |
 | --- | --- | --- |
-| 1. Presentation | `minimax_chess/ui/` | Draw the board, read input, show menus |
-| 2. Application | `minimax_chess/app/` | Game loop, modes, history and undo |
-| 3. Players | `minimax_chess/players/` | One `get_move(game, state)` for humans and AI |
-| 4. AI | `minimax_chess/ai/` | Search, evaluate, difficulty presets |
-| 5. Rules | `minimax_chess/core/` | Board, legal moves, check, draws, FEN, hashing |
+| 1. Presentation | `minimax_chess/ui/` | text and pygame front ends |
+| 2. Application | `minimax_chess/app/` | game loop, modes, history and undo |
+| 3. Players | `minimax_chess/players/` | human and AI players, one `get_move(game, state)` |
+| 4. AI | `minimax_chess/ai/` | search, evaluation, difficulty presets |
+| 5. Rules | `minimax_chess/core/` | board, legal moves, check, draws, FEN, hashing |
+
+Also: `main.py` (entry point), `uci.py` (optional UCI adapter), `tools/match.py` and `tools/rating.py` (play two UCI engines against each other and estimate Elo), `scripts/fetch_test_data.py`, `docs/report.md` (the report with the design, diagrams and test results).
 
 ## Team
 
-Mounir (lead), Hisham, Yahia, Mostafa, Mohey.
+| Member | GitHub | Owns |
+| --- | --- | --- |
+| Mounir (team lead) | @M9nx | core/board.py, fen.py, movegen.py, rules.py, game.py, ai/search.py, integration |
+| Hisham | (handle to add) | Tests: core unit tests, perft, python-chess comparison. README and report |
+| Yahia | (handle to add) | ai/ordering.py, tt.py, core/zobrist.py, the time cap in search.py (pairs with Mounir), uci.py |
+| Mostafa | (handle to add) | ai/evaluate.py, pst.py, levels.py, tactics and speed tests |
+| Mohey | (handle to add) | players/, app/, ui/ (CLI and GUI) |
+
+## Credits
+
+- Piece-square tables: PeSTO by Ronald Friederich and the Simplified Evaluation Function, both from the Chess Programming Wiki.
+- Perft node counts from the Chess Programming Wiki perft results page.
+- Project structure inspired by emilioarango/chess-engine (MIT, notice in `THIRD_PARTY_NOTICES.md`).
+- Testing setup inspired by ChessHarness (https://github.com/Fingolfin7/ChessHarness). No code was taken from it.
+- Tactics tests use the Win At Chess suite (jdart1/arasan-chess); `quiet-labeled.epd` is only fetched for optional tuning. See `tests/data/README.md` for sources.
 
 ## Licence
 
-MIT, see `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+MIT. See `LICENSE` and `THIRD_PARTY_NOTICES.md`.
