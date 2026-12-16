@@ -208,3 +208,15 @@ def test_a_new_position_clears_the_annotations() -> None:
 def test_arrow_shape_has_a_head_only_when_asked() -> None:
     assert len(gui._arrow_shape((0, 0), (0, 200), head=True)) == 7
     assert len(gui._arrow_shape((0, 0), (0, 200), head=False)) == 4
+
+
+# ---- keyboard on the menu --------------------------------------------------------------------------------------
+def test_menu_keys_move_the_focus_and_pick() -> None:
+    assert gui._menu_key(pygame.K_DOWN, 0, 3, back=False) == (1,)
+    assert gui._menu_key(pygame.K_DOWN, 2, 3, back=False) == (0,)     # wraps around
+    assert gui._menu_key(pygame.K_UP, 0, 3, back=False) == (2,)
+    assert gui._menu_key(pygame.K_RETURN, 2, 3, back=False) == 2
+    assert gui._menu_key(pygame.K_2, 0, 3, back=False) == 1
+    assert gui._menu_key(pygame.K_3, 0, 2, back=False) is None       # only two cards on this page
+    assert gui._menu_key(pygame.K_BACKSPACE, 0, 3, back=True) == gui.BACK
+    assert gui._menu_key(pygame.K_BACKSPACE, 0, 3, back=False) is None
