@@ -220,3 +220,35 @@ def test_menu_keys_move_the_focus_and_pick() -> None:
     assert gui._menu_key(pygame.K_3, 0, 2, back=False) is None       # only two cards on this page
     assert gui._menu_key(pygame.K_BACKSPACE, 0, 3, back=True) == gui.BACK
     assert gui._menu_key(pygame.K_BACKSPACE, 0, 3, back=False) is None
+
+
+# ---- rematch -----------------------------------------------------------------------------------------------------
+def test_rematch_switches_the_sides() -> None:
+    assert gui.rematch_choice((Mode.AI_VS_AI, HARD, EASY, WHITE)) == (Mode.AI_VS_AI, EASY, HARD, BLACK)
+    assert gui.rematch_choice((Mode.HUMAN_VS_AI, MEDIUM, MEDIUM, WHITE)) == (Mode.HUMAN_VS_AI, MEDIUM, MEDIUM, BLACK)
+    assert gui.rematch_choice((Mode.HUMAN_VS_AI, MEDIUM, MEDIUM, BLACK))[3] is WHITE
+
+
+def test_rematch_buttons_fit_inside_the_game_over_card() -> None:
+    for rect in (gui.MODAL_REMATCH, gui.MODAL_NEW, gui.MODAL_CLOSE):
+        assert gui.MODAL.contains(rect)
+    assert not gui.MODAL_NEW.colliderect(gui.MODAL_CLOSE)
+    assert not gui.MODAL_REMATCH.colliderect(gui.MODAL_NEW)
+
+
+def test_run_gui_starts_a_rematch_without_the_menu(monkeypatch: pytest.MonkeyPatch) -> None:
+    menus = iter([(Mode.AI_VS_AI, HARD, EASY, WHITE), None])
+    games: list[tuple[object, ...]] = []
+
+    def fake_menu(screen, clock, fonts):  # type: ignore[no-untyped-def]
+        return next(menus)
+
+    def fake_play(screen, clock, game, mode, level, color, verbose, fonts, sounds, prefs, black_level):  # type: ignore[no-untyped-def]
+        games.append((mode, level, black_level, color))
+        prefs.rematch = len(games) == 1      # the first game ends with Rematch, the second with New game
+        return True
+
+    monkeypatch.setattr(gui, "_menu", fake_menu)
+    monkeypatch.setattr(gui, "_play_game", fake_play)
+    gui.run_gui()
+    assert games == [(Mode.AI_VS_AI, HARD, EASY, WHITE), (Mode.AI_VS_AI, EASY, HARD, BLACK)]

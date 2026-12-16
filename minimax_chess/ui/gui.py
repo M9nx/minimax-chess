@@ -71,9 +71,10 @@ BTN_FLIP: Final[pygame.Rect] = pygame.Rect(PANEL_X, 660, BTN_W, 50)
 BTN_SOUND: Final[pygame.Rect] = pygame.Rect(PANEL_X + BTN_W + 10, 660, BTN_W, 50)
 BTN_NEW: Final[pygame.Rect] = pygame.Rect(PANEL_X, 720, BTN_W, 50)
 BTN_THEME: Final[pygame.Rect] = pygame.Rect(PANEL_X + BTN_W + 10, 720, BTN_W, 50)
-MODAL: Final[pygame.Rect] = pygame.Rect(BOARD_X + 4 * SQ - 210, BOARD_Y + 4 * SQ - 135, 420, 270)
-MODAL_NEW: Final[pygame.Rect] = pygame.Rect(MODAL.x + 24, MODAL.bottom - 80, 170, 52)
-MODAL_CLOSE: Final[pygame.Rect] = pygame.Rect(MODAL.right - 194, MODAL.bottom - 80, 170, 52)
+MODAL: Final[pygame.Rect] = pygame.Rect(BOARD_X + 4 * SQ - 210, BOARD_Y + 4 * SQ - 165, 420, 330)
+MODAL_REMATCH: Final[pygame.Rect] = pygame.Rect(MODAL.x + 24, MODAL.bottom - 146, MODAL.width - 48, 52)
+MODAL_NEW: Final[pygame.Rect] = pygame.Rect(MODAL.x + 24, MODAL.bottom - 80, 178, 52)
+MODAL_CLOSE: Final[pygame.Rect] = pygame.Rect(MODAL.right - 202, MODAL.bottom - 80, 178, 52)
 
 # ---- colours: the chess.com dark grey page, raised cards and the green accent -----------------------------
 BG: Final[Rgb] = (49, 46, 43)
@@ -627,7 +628,14 @@ def san(game: ChessGame, before: State, move: Move, after: State) -> str:
 @dataclass
 class _Prefs:
     """Settings that last for the whole run of the window."""
-    theme: int = 0   # index into THEMES
+    theme: int = 0          # index into THEMES
+    rematch: bool = False   # set when the game ended with Rematch: the next game skips the menu
+
+
+def rematch_choice(choice: tuple[Mode, Level, Level, Color]) -> tuple[Mode, Level, Level, Color]:
+    """Return the settings of a rematch: the same mode, with the sides switched (the human's colour and the levels)."""
+    mode, white_level, black_level, color = choice
+    return mode, black_level, white_level, (BLACK if color is WHITE else WHITE)
 
 
 class _Pace:
@@ -1036,6 +1044,7 @@ HELP_ROWS: Final[tuple[tuple[str, str], ...]] = (
     ("U  /  R", "undo  /  resign (press twice)"),
     ("Space  /  D", "pause  /  delay (AI vs AI)"),
     ("F  /  T  /  M", "flip  /  theme  /  sound"),
+    ("Enter  /  N", "after the game: rematch  /  new game"),
     ("F11  /  Esc", "full screen  /  quit"),
 )
 HELP_RECT: Final[pygame.Rect] = pygame.Rect(0, 0, 620, 64 + 34 * len(HELP_ROWS) + 46)
@@ -1070,9 +1079,13 @@ def _draw_modal(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
                      border_top_right_radius=16)
     pygame.draw.rect(screen, BORDER, MODAL, 1, border_radius=16)
     head, reason = b.result_text()
-    _text(screen, fonts.title, head, TEXT, (MODAL.centerx, MODAL.y + 78), center=True)
-    _text(screen, fonts.bold, reason, DIM, (MODAL.centerx, MODAL.y + 130), center=True)
-    _button(screen, fonts.bold, MODAL_NEW, "New game", primary=True)
+    _text(screen, fonts.title, head, TEXT, (MODAL.centerx, MODAL.y + 72), center=True)
+    moves = (len(b.moves) + 1) // 2
+    _text(screen, fonts.bold, reason, DIM, (MODAL.centerx, MODAL.y + 122), center=True)
+    _text(screen, fonts.caption, f"after {moves} move{'s' if moves != 1 else ''}", MUTED,
+          (MODAL.centerx, MODAL.y + 152), center=True)
+    _button(screen, fonts.bold, MODAL_REMATCH, "Rematch  (switch sides)", primary=True)
+    _button(screen, fonts.bold, MODAL_NEW, "New game")
     _button(screen, fonts.bold, MODAL_CLOSE, "View board")
 
 
@@ -1464,6 +1477,10 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                 if ev.key == pygame.K_ESCAPE:
                     leave()
                     return False
+                if board.modal_visible() and ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_n):
+                    board.prefs.rematch = ev.key != pygame.K_n   # Enter: rematch; N: back to the menu
+                    leave()
+                    return True
                 if ev.key in (pygame.K_h, pygame.K_SLASH):
                     board.help_open = True
                     board.drag = None
@@ -1502,6 +1519,10 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                 drain()
                 can_act = waiting.is_set() and board.outcome is None and board.view is None
                 if board.modal_visible():
+                    if MODAL_REMATCH.collidepoint(ev.pos):
+                        board.prefs.rematch = True
+                        leave()
+                        return True
                     if MODAL_NEW.collidepoint(ev.pos):
                         leave()
                         return True
@@ -1572,7 +1593,7 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         mouse = pygame.mouse.get_pos()
         over_square = board.square_at(mouse)
         hand = board.drag is not None or any(
-            r.collidepoint(mouse) for r in ((MODAL_NEW, MODAL_CLOSE) if board.modal_visible()
+            r.collidepoint(mouse) for r in ((MODAL_REMATCH, MODAL_NEW, MODAL_CLOSE) if board.modal_visible()
                                             else (BTN_UNDO, BTN_RESIGN, BTN_FLIP, BTN_SOUND, BTN_NEW, BTN_THEME))) or any(
             r.collidepoint(mouse) for _, r in _move_cells(board))
         if not hand and waiting_now and board.outcome is None and over_square is not None:
@@ -1594,8 +1615,14 @@ def run_gui(verbose: bool = False) -> None:
         pygame.display.set_caption("Chess AI")
         clock = pygame.time.Clock()
         fonts, sounds, prefs = _load_fonts(), Sounds(), _Prefs()
+        choice: tuple[Mode, Level, Level, Color] | None = None
         while True:
-            choice = _menu(screen, clock, fonts)
+            if prefs.rematch and choice is not None:   # Rematch skips the menu and switches sides
+                prefs.rematch = False
+                choice = rematch_choice(choice)
+            else:
+                prefs.rematch = False
+                choice = _menu(screen, clock, fonts)
             if choice is None:
                 break
             mode, level, black_level, color = choice
