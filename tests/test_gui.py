@@ -360,3 +360,59 @@ def test_missing_svgs_fall_back_to_glyphs(fonts: gui._Fonts, monkeypatch: pytest
     monkeypatch.setattr(gui, "PIECE_DIR", tmp_path)          # an empty folder: no SVG files
     big, _ = gui._piece_sets(fonts, "Chessnut")
     assert set(big) == set("KQRBNPkqrbnp")
+
+
+# ---- premoves ----------------------------------------------------------------------------------------------------
+def sq(name: str) -> int:
+    return "abcdefgh".index(name[0]) + 8 * (int(name[1]) - 1)
+
+
+def test_premove_targets_follow_the_piece_pattern_on_an_empty_board() -> None:
+    board = new_board().state.board
+    assert premove_names(board, "g1") == {"e2", "f3", "h3"}
+    assert premove_names(board, "e2") == {"e3", "e4", "d3", "f3"}
+    assert premove_names(board, "e1") == {"d1", "d2", "e2", "f2", "f1", "g1", "c1"}
+    assert len(gui.premove_targets(board, sq("d1"))) == 21          # a queen on d1: rows, files and diagonals
+    assert gui.premove_targets(board, sq("e4")) == set()            # an empty square
+
+
+def premove_names(board: tuple[str, ...], name: str) -> set[str]:
+    return {"abcdefgh"[t % 8] + str(t // 8 + 1) for t in gui.premove_targets(board, sq(name))}
+
+
+def human_board() -> gui._Board:
+    board = new_board()
+    board.human = WHITE
+    play(board, "e2e4", None)        # now Black (the AI) is thinking
+    return board
+
+
+def test_a_premove_is_set_by_two_clicks_and_cancelled_by_a_third() -> None:
+    board = human_board()
+    assert board.can_premove(waiting=False) and not board.can_premove(waiting=True)
+    board.premove_click(sq("g1"))
+    assert board.pre_selected == sq("g1")
+    board.premove_click(sq("f3"))
+    assert board.premove == (sq("g1"), sq("f3")) and board.pre_selected is None
+    board.premove_click(sq("a5"))    # an empty square that is not a target: cancel
+    assert board.premove is None
+
+
+def test_a_legal_premove_is_played_and_an_illegal_one_dropped() -> None:
+    board = human_board()
+    board.premove = (sq("g1"), sq("f3"))
+    play(board, "e7e5", None)        # the AI moved; the premove survives the new position
+    move = board.take_premove()
+    assert move is not None and board.game.move_to_uci(move) == "g1f3" and board.premove is None
+    board = human_board()
+    board.premove = (sq("e1"), sq("g1"))   # castling with the bishop and knight still at home: not legal
+    play(board, "e7e5", None)
+    assert board.take_premove() is None and board.premove is None
+
+
+def test_undo_cancels_a_premove() -> None:
+    board = human_board()
+    start = board.states[0]
+    board.premove = (sq("g1"), sq("f3"))
+    board.apply(("state", start, None))
+    assert board.premove is None
