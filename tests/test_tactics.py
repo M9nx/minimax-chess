@@ -14,7 +14,7 @@ pytestmark = pytest.mark.tactics
 
 WAC_FILE = DATA / "wac.epd"
 POSITIONS = 30      # WAC.001 to WAC.030
-MIN_SOLVED = 12     # the team's floor; raise it after the first measurement, never lower it
+MIN_SOLVED = 15     # the team floor (measured 18 of 30); raise it after a new measurement, never lower it
 
 if not WAC_FILE.exists():
     pytest.skip("tests/data/wac.epd is missing; run scripts/fetch_test_data.py", allow_module_level=True)
