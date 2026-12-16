@@ -18,9 +18,9 @@ from minimax_chess.players.ai_player import AIPlayer  # noqa: E402
 from minimax_chess.ui import gui  # noqa: E402
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def fonts() -> gui._Fonts:
-    pygame.font.init()
+    pygame.font.init()   # per test: run_gui's pygame.quit() in another test closes the font library
     return gui._load_fonts()
 
 
@@ -316,3 +316,27 @@ def test_a_hint_scores_the_position_for_the_bar() -> None:
     move = next(m for m in board.legal if board.game.move_to_uci(m) == "e7e5")
     board.apply(("hint", board.state, SearchResult(move, 30, 4, 500, 0.2)))   # Black's view: +0.3 for Black
     assert board.shown_eval() == -30
+
+
+# ---- feedback ----------------------------------------------------------------------------------------------------
+def test_an_illegal_try_flashes_the_square_or_the_king_in_check() -> None:
+    board = new_board()
+    board.flash_illegal(28)
+    assert board.flash is not None and board.flash[0] == 28
+    for uci in ("f2f3", "e7e5", "g2g4", "d8h4"):   # fool's mate: White is in check (and mated)
+        play(board, uci, None)
+    board.flash_illegal(28)
+    assert board.flash is not None and board.flash[0] == board.state.king_squares[WHITE]
+
+
+def test_the_game_over_card_draws_while_fading_in_and_after(fonts: gui._Fonts) -> None:
+    from minimax_chess.core.types import Outcome
+    pygame.display.init()   # the buttons ask where the mouse is
+    board = new_board()
+    screen = pygame.Surface((gui.WIDTH, gui.HEIGHT))
+    board.apply(("outcome", Outcome(BLACK, "checkmate")))
+    board.outcome_t = time.monotonic() - 0.9      # half way through the fade
+    gui._draw_modal(screen, board, fonts)
+    board.outcome_t = time.monotonic() - 2.0      # fully in
+    gui._draw_modal(screen, board, fonts)
+    assert screen.get_at(gui.MODAL_REMATCH.center)[:3] != (0, 0, 0)

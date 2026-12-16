@@ -61,6 +61,7 @@ WIDTH: Final[int] = PANEL_X + PANEL_W + MARGIN
 HEIGHT: Final[int] = BOTTOM_Y + BAR_H + 16
 FPS: Final[int] = 60
 SLIDE_SECONDS: Final[float] = 0.16
+FLASH_SECONDS: Final[float] = 0.5                    # the red flash after an illegal move
 SHADOW_PAD: Final[int] = 16
 
 MOVES_RECT: Final[pygame.Rect] = pygame.Rect(PANEL_X, 90, PANEL_W, 366)
@@ -474,8 +475,12 @@ def _menu_base(fonts: _Fonts, title: str, rects: list[pygame.Rect], options: lis
     _text(base, fonts.display, "Chess AI", TEXT, (cx, 196), center=True)
     _text(base, fonts.small, "Minimax with alpha-beta pruning", DIM, (cx, 240), center=True)
     _text(base, fonts.head, title, TEXT, (cx, 304), center=True)
-    for r, (label, note) in zip(rects, options):
+    for n, (r, (label, note)) in enumerate(zip(rects, options), start=1):
         _card(base, r, 14, CARD_RAISED)
+        badge = pygame.Rect(r.right - 52, r.centery - 14, 28, 28)   # the number key that picks this card
+        pygame.draw.rect(base, (44, 43, 40), badge, border_radius=7)
+        pygame.draw.rect(base, BORDER, badge, 1, border_radius=7)
+        _text(base, fonts.label, str(n), DIM, badge.center, center=True)
         _text(base, fonts.bold, label, TEXT, (r.x + 32, r.y + 15))
         _text(base, fonts.small, note, DIM, (r.x + 32, r.y + 48), width=r.width - 96)
     _text(base, fonts.caption, "↑ ↓  choose    ·    Enter or 1-3  pick    ·    Backspace  back    ·    F11  full screen"
@@ -754,6 +759,7 @@ class _Board:
     right_from: int | None = None               # the square a right-button press started on
     help_open: bool = False                     # the shortcuts card (H) is on screen
     hint_busy: bool = False                     # a hint search is running
+    flash: tuple[int, float] | None = None      # (square, start time) of the red flash after an illegal try
 
     def targets(self) -> list[Move]:
         """Return the legal moves of the selected piece."""
@@ -887,6 +893,13 @@ class _Board:
         else:
             self.arrows[(start, end)] = colour
 
+    def flash_illegal(self, sq: int | None) -> None:
+        """Flash a square red after an illegal try: the king when it is in check (the usual reason), else sq."""
+        if self.game.in_check(self.state):
+            sq = self.state.king_squares[self.state.turn]
+        if sq is not None:
+            self.flash = (sq, time.monotonic())
+
     def clear_annotations(self) -> None:
         """Remove every mark and arrow (a left click on the board, or a new position)."""
         self.marks.clear()
@@ -971,6 +984,9 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
             _overlay(screen, rect, (255, 255, 51, 170))
         if sq in b.marks:
             _overlay(screen, rect, MARK_RED)
+        if b.flash is not None and b.flash[0] == sq and now - b.flash[1] < FLASH_SECONDS:
+            fade = 1 - (now - b.flash[1]) / FLASH_SECONDS   # strong at once, then fading out
+            _overlay(screen, rect, (*RED, int(210 * fade ** 0.7)))
         if in_check and sq == king_sq and not b.modal_visible():  # no ring under or over the game-over card
             glow = pygame.Surface(rect.size, pygame.SRCALPHA)
             pygame.draw.circle(glow, (*RED, 210), (SQ // 2, SQ // 2), SQ // 2 - 3)
@@ -1108,8 +1124,24 @@ def _draw_help(screen: pygame.Surface, fonts: _Fonts) -> None:
     _text(screen, fonts.caption, "Press H, Esc or click to close", MUTED, (card.centerx, card.bottom - 26), center=True)
 
 
+MODAL_IN: Final[float] = 0.22   # seconds the game-over card takes to fade and slide in
+
+
 def _draw_modal(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
-    """Draw the game-over card over the board: a coloured top edge, headline, reason and two buttons."""
+    """Draw the game-over card, fading and sliding it in during its first MODAL_IN seconds."""
+    p = min(1.0, max(0.0, (time.monotonic() - b.outcome_t - 0.8) / MODAL_IN))
+    if p >= 1.0:
+        _draw_modal_card(screen, b, fonts)
+        return
+    p = 1 - (1 - p) ** 3   # ease out
+    layer = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+    _draw_modal_card(layer, b, fonts)
+    layer.set_alpha(int(255 * p))
+    screen.blit(layer, (0, int(18 * (1 - p))))
+
+
+def _draw_modal_card(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
+    """Draw the game-over card over the board: a coloured top edge, headline, reason and three buttons."""
     _overlay(screen, pygame.Rect(BOARD_X, BOARD_Y, 8 * SQ, 8 * SQ), (0, 0, 0, 150))
     screen.blit(_shadow_surface(MODAL.size, 16), (MODAL.x - SHADOW_PAD, MODAL.y - SHADOW_PAD + 6))
     pygame.draw.rect(screen, PANEL, MODAL, border_radius=16)
@@ -1661,6 +1693,7 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                         board.selected = sq  # pick it up: it can be dragged, or left selected for a click
                     elif _board_click(board, send, game, ev.pos):
                         sounds.play("illegal")
+                        board.flash_illegal(board.square_at(ev.pos))
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 3 and not board.modal_visible():
                 board.drag = None   # a right click while dragging drops the drag, like chess.com
                 board.right_from = board.square_at(ev.pos)
@@ -1676,6 +1709,7 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
             elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 1 and board.drag is not None:
                 if _drop(board, send, game, ev.pos):
                     sounds.play("illegal")
+                    board.flash_illegal(board.square_at(ev.pos))
         for name in board.sounds:
             sounds.play(name)
         board.sounds.clear()
