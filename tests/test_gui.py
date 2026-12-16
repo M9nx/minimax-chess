@@ -121,3 +121,60 @@ def test_captured_icons_are_smaller_than_the_small_set(fonts: gui._Fonts) -> Non
     tiny = gui._tiny_set(small)
     assert tiny.keys() == small.keys()
     assert all(tiny[p].get_width() < small[p].get_width() for p in small)
+
+
+# ---- evaluation bar ----------------------------------------------------------------------------------------------
+def test_eval_label_shows_pawns_and_mates() -> None:
+    assert gui.eval_label(0) == "0.0"
+    assert gui.eval_label(130) == "+1.3"
+    assert gui.eval_label(-40) == "-0.4"
+    assert gui.eval_label(gui.MATE - 5) == "M3"      # mate on the AI's third move
+    assert gui.eval_label(-(gui.MATE - 2)) == "-M1"
+
+
+def test_eval_share_is_level_at_zero_and_leans_to_the_side_ahead() -> None:
+    assert gui.eval_share(None) == 0.5
+    assert gui.eval_share(0) == 0.5
+    assert 0.5 < gui.eval_share(150) < gui.eval_share(600) <= 0.95
+    assert gui.eval_share(-150) == pytest.approx(1 - gui.eval_share(150))
+    assert gui.eval_share(gui.MATE - 3) == 1.0 and gui.eval_share(-(gui.MATE - 3)) == 0.0
+
+
+def new_board() -> gui._Board:
+    from minimax_chess.core.game import ChessGame
+    game = ChessGame()
+    state = game.initial_state()
+    board = gui._Board(game, False, False, ("White", "Black"), None, 1.0, state)
+    board.apply(("state", state, None))
+    return board
+
+
+def play(board: gui._Board, uci: str, score: int | None) -> None:
+    """Feed the board a search result (from the mover's view) and then the move, as the session does."""
+    from minimax_chess.ai.search import SearchResult
+    move = next(m for m in board.legal if board.game.move_to_uci(m) == uci)
+    if score is not None:
+        board.apply(("search", "AI", SearchResult(move, score, 3, 100, 0.1)))
+    board.apply(("state", board.game.result(board.state, move), move))
+
+
+def test_scores_are_stored_from_whites_view_and_follow_review() -> None:
+    board = new_board()
+    play(board, "e2e4", 40)      # White's search: +0.4 for White
+    play(board, "e7e5", 25)      # Black's search: +0.25 for Black, so -0.25 for White
+    play(board, "g1f3", None)    # a human move: no new score
+    assert board.evals == [None, 40, -25, None]
+    assert board.shown_eval() == -25     # the newest known score
+    board.set_view(1)
+    assert board.shown_eval() == 40
+    board.set_view(0)
+    assert board.shown_eval() is None
+
+
+def test_undo_drops_the_scores_of_the_undone_positions() -> None:
+    board = new_board()
+    start = board.state
+    play(board, "e2e4", 40)
+    play(board, "e7e5", 25)
+    board.apply(("state", start, None))   # the session went back to the start
+    assert board.evals == [None]
