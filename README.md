@@ -60,13 +60,19 @@ Also: `main.py` (entry point), `uci.py` (optional UCI adapter), `tools/match.py`
 
 ## Team
 
-| Member | GitHub | Owns |
-| --- | --- | --- |
-| Mounir (team lead) | @M9nx | core/board.py, fen.py, movegen.py, rules.py, game.py, ai/search.py, integration |
-| Hisham | (handle to add) | Tests: core unit tests, perft, python-chess comparison. README and report |
-| Yahia | (handle to add) | ai/ordering.py, tt.py, core/zobrist.py, the time cap in search.py (pairs with Mounir), uci.py |
-| Mostafa | (handle to add) | ai/evaluate.py, pst.py, levels.py, tactics and speed tests |
-| Mohey | (handle to add) | players/, app/, ui/ (CLI and GUI) |
+Mounir (team lead, @M9nx), Hisham, Yahia (@YAYA-69), Mostafa and Mohey.
+
+### Module owners (who presents each module in the walkthrough)
+
+| Member | Owns |
+| --- | --- |
+| Mounir (team lead) | core/board.py, fen.py, movegen.py, rules.py, game.py, ai/search.py, integration |
+| Hisham | Tests: core unit tests, perft, python-chess comparison. README and report |
+| Yahia | ai/ordering.py, tt.py, core/zobrist.py, the time cap in search.py (pairs with Mounir), uci.py |
+| Mostafa | ai/evaluate.py, pst.py, levels.py, tactics and speed tests |
+| Mohey | players/, app/, ui/ (CLI and GUI) |
+
+All commits were made from the M9nx account.
 
 ## Credits
 
