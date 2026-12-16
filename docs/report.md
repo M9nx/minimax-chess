@@ -158,6 +158,8 @@ Hard answers in about 2.0 to 2.1 s, so "no move above 2 s" holds only to within 
 
 ## 6. Team roles
 
+Module owners (who presents each module in the walkthrough):
+
 | Member | Owns |
 | --- | --- |
 | Mounir (lead) | core/board.py, fen.py, movegen.py, rules.py, game.py, ai/search.py, integration |
@@ -165,6 +167,8 @@ Hard answers in about 2.0 to 2.1 s, so "no move above 2 s" holds only to within 
 | Yahia | ai/ordering.py, tt.py, core/zobrist.py, the time cap in search.py, uci.py |
 | Mostafa | ai/evaluate.py, pst.py, levels.py, tactics and speed tests |
 | Mohey | players/, app/, ui/ (CLI and GUI) |
+
+All commits were made from the M9nx account.
 
 ## 7. Known limits
 
