@@ -158,6 +158,17 @@ Each cell was run through the real CLI (`run_cli` with `--verbose` output, scrip
 
 Hard answers in 1.9 s on most moves. In this table's run one Human vs AI move showed 2.1 s; three repeat runs of that cell peaked at 1.9, 2.0 and 2.0 s, so an occasional move can land about 0.1 s over the 2.0 s cap. Human vs Human has no AI; it is covered by `tests/test_session.py`. The Human vs AI rows with fewer than 12 moves ended early because the scripted human ran out of legal moves. The `--ascii` flag and the GUI were not part of this matrix.
 
+### 5.6 Rating against Stockfish
+
+Setup: Stockfish 19 (official Linux x86-64 build, "id name Stockfish 19") with `Threads=1`, `UCI_LimitStrength=true` and `UCI_Elo=1320` (Stockfish's lowest setting), against our engine through `uci.py` (the Hard preset), 2 s per move for both (`--movetime 2000`), 20 games with alternating colours (10 with White, 10 with Black), played with `tools/match.py`. Machine: Intel Core i7-14650HX (8 performance and 8 efficiency cores, 24 threads), Linux, Python 3.11. To save time the 20 games ran as five series of 4 games at the same time, each series pinned to its own performance core (`taskset`), so only one engine thought on a core at any moment. One game reached `tools/match.py`'s 300-ply limit and was scored as a draw.
+
+Result: +7 =4 -9 (7 wins, 4 draws, 9 losses), score 9/20 = 45%. `tools/rating.py --pgn ... --name Minimax --opponent-elo 1320` printed:
+
+    +7 =4 -9 over 20 games, score 0.450
+    estimated rating 1285 +/- 145 (95%), against an opponent rated 1320
+
+20 games give a wide interval (about ±150 Elo), so the estimate only says the engine plays somewhere around Stockfish's weakest setting.
+
 ## 6. Team roles
 
 Module owners (who presents each module in the walkthrough):
@@ -178,7 +189,7 @@ All commits were made from the M9nx account.
 - No quiescence search and no check extension, so tactics deeper than the horizon are missed; Hard solves 18 of the first 30 WAC positions, and misses for example WAC.002 and WAC.018 even when it finishes depth 5 quickly.
 - The evaluation has no mobility, king safety or pawn structure terms.
 - The GUI was checked headlessly (scripted events, screenshots) and the manual 3x3 matrix below was run through the CLI with scripted input, not by hand on the demo laptop. Window scaling needs a real display.
-- A rating estimate against Stockfish (`tools/match.py`, `tools/rating.py`) has not been run yet.
+- The rating estimate against Stockfish (section 5.6) is 1285 +/- 145 (95%) from only 20 games against `UCI_Elo=1320`, so it is rough.
 - Lichess puzzles and Texel tuning were left out.
 
 ## 8. References
