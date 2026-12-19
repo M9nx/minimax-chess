@@ -63,7 +63,7 @@ BAR_H: Final[int] = 46                               # height of a player bar
 FRAME: Final[int] = 12                               # width of the frame around the board
 MARGIN: Final[int] = 28
 TOP_Y: Final[int] = 16                               # top edge of the top player bar
-EVAL_W: Final[int] = 28                              # width of the evaluation bar left of the board
+EVAL_W: Final[int] = 34                              # width of the evaluation bar left of the board
 EVAL_X: Final[int] = MARGIN
 BAR_X: Final[int] = EVAL_X + EVAL_W + 12
 BOARD_X: Final[int] = BAR_X + FRAME
@@ -122,6 +122,8 @@ THEMES: Final[tuple[tuple[str, Rgb, Rgb], ...]] = (     # (name, light square, d
     ("Brown", (240, 217, 181), (181, 136, 99)),
     ("Blue", (222, 227, 230), (140, 162, 173)),
     ("Red", (240, 222, 214), (176, 84, 80)),
+    ("Midnight", (196, 206, 218), (94, 114, 138)),
+    ("Walnut", (232, 210, 178), (154, 108, 72)),
 )
 
 # ---- pieces ------------------------------------------------------------------------------------------------
@@ -132,9 +134,8 @@ POINTS: Final[dict[str, int]] = dict(zip(PIECE_ORDER, (1, 3, 3, 5, 9, 0)))
 PROMOTION_KEYS: Final[dict[int, str]] = {pygame.K_q: "q", pygame.K_r: "r", pygame.K_b: "b", pygame.K_n: "n"}
 PROMOTION_ORDER: Final[str] = "qrbn"
 DELAYS: Final[tuple[float, ...]] = (0.0, 0.5, 1.0)   # seconds between moves in AI vs AI (the Delay button cycles them)
-LAST_LIGHT: Final[Rgb] = (247, 236, 85)   # the last move's squares: solid fills that stand out on both board colours
-LAST_DARK: Final[Rgb] = (206, 203, 48)
-LAST_EDGE: Final[Rgb] = (214, 160, 0)
+LAST_TINT: Final[tuple[int, int, int, int]] = (246, 246, 105, 145)   # translucent highlight over the last move
+LAST_EDGE: Final[Rgb] = (232, 198, 42)
 PREMOVE_TINT: Final[tuple[int, int, int, int]] = (52, 84, 150, 120)   # the squares of a waiting premove
 MARK_RED: Final[tuple[int, int, int, int]] = (235, 97, 80, 205)   # a right-clicked square
 ARROW_COLOURS: Final[dict[str, tuple[int, int, int, int]]] = {   # right-drag arrows: plain, with Shift, with Ctrl
@@ -432,6 +433,21 @@ def _button(screen: pygame.Surface, font: pygame.font.Font, rect: pygame.Rect, l
 
 _SHADOWS: dict[tuple[int, int, int], pygame.Surface] = {}
 _BACKDROPS: list[pygame.Surface] = []
+_CHECK_GLOW: list[pygame.Surface] = []
+
+
+def _check_glow() -> pygame.Surface:
+    """Return a cached SQ x SQ smooth radial red glow for a king in check."""
+    if not _CHECK_GLOW:
+        surf = pygame.Surface((SQ, SQ), pygame.SRCALPHA)
+        cx, cy = SQ // 2, SQ // 2
+        max_r = SQ // 2
+        for r in range(max_r, 0, -1):
+            t = 1.0 - r / max_r
+            alpha = int(240 * (t ** 0.75))
+            pygame.draw.circle(surf, (235, 52, 46, alpha), (cx, cy), r)
+        _CHECK_GLOW.append(surf)
+    return _CHECK_GLOW[0]
 
 
 def _shadow_surface(size: tuple[int, int], radius: int) -> pygame.Surface:
@@ -1209,6 +1225,33 @@ class _Board:
         return f"{'White' if o.winner is WHITE else 'Black'} won", reason
 
 
+def _draw_king_badges(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
+    """Draw compact Chess.com-style result badges on the kings after a finished game (when not under the modal)."""
+    if b.outcome is None or b.modal_visible():
+        return
+    if b.view is not None and b.view < len(b.states) - 1:
+        return
+    shown = b.shown()
+    r = 12
+
+    def badge(sq: int, fill: Rgb, symbol: str) -> None:
+        rect = b.square_rect(sq)
+        cx, cy = rect.right - r - 2, rect.top + r + 2
+        pygame.draw.circle(screen, (25, 25, 25), (cx, cy + 1), r + 1)
+        pygame.draw.circle(screen, fill, (cx, cy), r)
+        pygame.draw.circle(screen, (255, 255, 255), (cx, cy), r, 2)
+        _text(screen, fonts.label, symbol, TEXT, (cx, cy), center=True)
+
+    winner = b.outcome.winner
+    if winner is None:
+        for side in (WHITE, BLACK):
+            badge(shown.king_squares[side], (110, 108, 104), "½")
+    else:
+        loser = BLACK if winner is WHITE else WHITE
+        badge(shown.king_squares[winner], GREEN, "★")
+        badge(shown.king_squares[loser], RED, "#" if b.outcome.reason == "checkmate" else "×")
+
+
 def _overlay(screen: pygame.Surface, rect: pygame.Rect, colour: tuple[int, int, int, int]) -> None:
     """Blend a translucent colour over a rectangle."""
     layer = pygame.Surface(rect.size, pygame.SRCALPHA)
@@ -1241,15 +1284,19 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
     _, bright, dusk = THEMES[b.prefs.theme]
     in_check = b.game.in_check(shown)
     king_sq = shown.king_squares[shown.turn]
+    target_sqs = {m.to_sq for m in b.targets()}
     for sq in range(64):
         rect = b.square_rect(sq)
         light = (sq % 8 + sq // 8) % 2 == 1
         pygame.draw.rect(screen, bright if light else dusk, rect)
         if last is not None and sq in (last.from_sq, last.to_sq):
-            pygame.draw.rect(screen, LAST_LIGHT if light else LAST_DARK, rect)
-            pygame.draw.rect(screen, LAST_EDGE, rect, 3)
+            _overlay(screen, rect, LAST_TINT)
+            if sq == last.to_sq:
+                pygame.draw.rect(screen, LAST_EDGE, rect, 2)
         if sq == b.selected:
-            _overlay(screen, rect, (255, 255, 51, 170))
+            _overlay(screen, rect, (255, 255, 51, 165))
+        if sq == hover and sq in target_sqs and waiting and b.view is None:
+            _overlay(screen, rect, (255, 255, 255, 65))
         if sq in b.marks:
             _overlay(screen, rect, MARK_RED)
         if b.premove is not None and sq in b.premove:
@@ -1259,10 +1306,8 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
         if b.flash is not None and b.flash[0] == sq and now - b.flash[1] < FLASH_SECONDS:
             fade = 1 - (now - b.flash[1]) / FLASH_SECONDS   # strong at once, then fading out
             _overlay(screen, rect, (*RED, int(210 * fade ** 0.7)))
-        if in_check and sq == king_sq and not b.modal_visible():  # no ring under or over the game-over card
-            glow = pygame.Surface(rect.size, pygame.SRCALPHA)
-            pygame.draw.circle(glow, (*RED, 210), (SQ // 2, SQ // 2), SQ // 2 - 3)
-            screen.blit(glow, rect.topleft)
+        if in_check and sq == king_sq and not b.modal_visible():  # smooth radial glow under the checked king
+            screen.blit(_check_glow(), rect.topleft)
         file, rank = sq % 8, sq // 8
         edge = 7 if b.flip else 0
         ink = dusk if light else bright
@@ -1271,7 +1316,7 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
         if rank == edge:
             label = fonts.coord.render(FILES[file], True, ink)
             screen.blit(label, (rect.right - label.get_width() - 7, rect.bottom - label.get_height() - 5))
-    if waiting and hover is not None and b.outcome is None and b.view is None:
+    if hover is not None and b.outcome is None and b.view is None and (waiting or b.drag is not None):
         pygame.draw.rect(screen, (255, 255, 255), b.square_rect(hover), 3)
     slides = b.anim[0] if b.anim is not None else []
     if b.anim is not None and now - b.anim[1] >= SLIDE_SECONDS:
@@ -1294,7 +1339,7 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
         rect = b.square_rect(m.to_sq)
         layer = pygame.Surface(rect.size, pygame.SRCALPHA)
         if b.state.board[m.to_sq] != EMPTY or m.flag is MoveFlag.EN_PASSANT:
-            pygame.draw.circle(layer, (0, 0, 0, 55), (SQ // 2, SQ // 2), SQ // 2 - 1, 8)
+            pygame.draw.circle(layer, (0, 0, 0, 58), (SQ // 2, SQ // 2), SQ // 2 - 3, 7)
         else:
             pygame.draw.circle(layer, (0, 0, 0, 55), (SQ // 2, SQ // 2), SQ // 7)
         screen.blit(layer, rect.topleft)
@@ -1305,10 +1350,15 @@ def _draw_board(screen: pygame.Surface, b: _Board, fonts: _Fonts, big: dict[str,
             a, c = b.square_rect(src).center, b.square_rect(dst).center
             surf = big[piece]
             screen.blit(surf, surf.get_rect(center=(a[0] + (c[0] - a[0]) * p, a[1] + (c[1] - a[1]) * p)))
+    _draw_king_badges(screen, b, fonts)
     _draw_arrows(screen, b)
     if b.drag is not None:
         surf = big[b.state.board[b.drag.sq]]
-        screen.blit(surf, surf.get_rect(center=b.drag.pos))
+        lifted = pygame.transform.smoothscale(surf, (int(surf.get_width() * 1.08), int(surf.get_height() * 1.08)))
+        shadow = pygame.Surface((SQ // 2 + 12, SQ // 4), pygame.SRCALPHA)
+        pygame.draw.ellipse(shadow, (0, 0, 0, 70), shadow.get_rect())
+        screen.blit(shadow, shadow.get_rect(center=(b.drag.pos[0], b.drag.pos[1] + SQ // 3)))
+        screen.blit(lifted, lifted.get_rect(center=(b.drag.pos[0], b.drag.pos[1] - 4)))
     choices = b.promotion_choices()
     if choices:
         _overlay(screen, pygame.Rect(BOARD_X, BOARD_Y, 8 * SQ, 8 * SQ), (4, 8, 20, 150))
@@ -1511,8 +1561,8 @@ def _draw_bar(screen: pygame.Surface, b: _Board, fonts: _Fonts, small: dict[str,
     if to_move:
         thinking = b.thinking(waiting)
         label = "thinking" + "." * (int(time.monotonic() * 2) % 4) if thinking else "to move"
-        pygame.draw.circle(screen, GREEN, (avatar.right + 20, y + BAR_H - 14), 5)
-        _text(screen, fonts.caption, label, DIM, (avatar.right + 31, y + BAR_H - 23))
+        pygame.draw.circle(screen, GREEN, (avatar.right + 20, y + BAR_H - 13), 4)
+        _text(screen, fonts.caption, label, DIM, (avatar.right + 30, y + BAR_H - 22))
         cap = b.caps.get(side, b.cap)
         if thinking and cap > 0:  # how much of the AI's time cap has passed
             track = pygame.Rect(avatar.right + 14, y + BAR_H - 6, 180, 4)
@@ -1528,11 +1578,14 @@ def _draw_bar(screen: pygame.Surface, b: _Board, fonts: _Fonts, small: dict[str,
         right -= 10
     icons = tiny if tiny is not None else small
     pieces = b.captured[side]
-    if pieces:  # one row of small icons, squeezed together if needed so it never reaches the name or the think bar
-        left = avatar.right + 14 + max(fonts.bold.size(name)[0], 200) + 12
+    if pieces:  # one row of small icons on a subtle pill so dark captured pieces remain crisp on the dark bar
+        left = avatar.right + 14 + max(fonts.bold.size(name)[0], 190) + 12
         width = icons[pieces[0]].get_width()
         step = max(4, min(width, (right - left - width) // max(1, len(pieces) - 1))) if len(pieces) > 1 else width
-        x = right - (step * (len(pieces) - 1) + width)
+        row_w = step * (len(pieces) - 1) + width
+        x = right - row_w
+        pill = pygame.Rect(x - 6, y + 8, row_w + 12, BAR_H - 16)
+        pygame.draw.rect(screen, (62, 60, 56) if side is WHITE else (48, 47, 43), pill, border_radius=6)
         for i, p in enumerate(pieces):
             glyph = icons[p]
             screen.blit(glyph, (x + i * step, y + BAR_H // 2 - glyph.get_height() // 2))
@@ -1611,18 +1664,25 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
     elif b.pace is not None and b.pace.paused and b.outcome is None:
         status, colour, stripe = "Paused", AMBER, AMBER
     elif b.outcome is not None:
-        status, colour, stripe = b.result_text()[0], GREEN, GREEN
+        o = b.outcome
+        accent = AMBER if o.winner is None else BLUE if b.human is None else GREEN if o.winner == b.human else RED
+        status, colour, stripe = b.result_text()[0], accent, accent
     elif b.pending is not None:
         status, colour, stripe = "Choose a promotion piece", TEXT, AMBER
     elif waiting:
         side = "White" if b.state.turn is WHITE else "Black"
-        status, colour, stripe = f"{side} to move" + ("  ·  check" if check else ""), TEXT, RED if check else GREEN
+        status, colour, stripe = f"{side} to move", TEXT, RED if check else GREEN
     else:
         status, colour, stripe = f"{b.thinker()} is thinking" + "." * (int(time.monotonic() * 2) % 4), TEXT, BLUE
     pygame.draw.rect(screen, stripe, (STATUS_RECT.x + 12, STATUS_RECT.y + 16, 5, STATUS_RECT.height - 32),
                      border_radius=2)
     tx = STATUS_RECT.x + 32
-    _text(screen, fonts.bold, status, colour, (tx, STATUS_RECT.y + 16), width=PANEL_W - 48)
+    show_check_badge = check and waiting and b.pending is None and not b.failure
+    _text(screen, fonts.bold, status, colour, (tx, STATUS_RECT.y + 16), width=PANEL_W - (116 if show_check_badge else 48))
+    if show_check_badge:
+        badge = pygame.Rect(STATUS_RECT.right - 74, STATUS_RECT.y + 17, 58, 24)
+        pygame.draw.rect(screen, RED, badge, border_radius=6)
+        _text(screen, fonts.label, "CHECK", TEXT, badge.center, center=True)
     detail = b.result_text()[1] if b.outcome is not None else b.info
     if b.view is not None:   # while reviewing, describe the move on show rather than the live game
         detail = f"{'White' if b.view % 2 == 1 else 'Black'} played {b.moves[b.view - 1]}" if b.view > 0 else \

@@ -592,3 +592,20 @@ def test_missing_neo_pngs_fall_back_cleanly(fonts: gui._Fonts, monkeypatch: pyte
     monkeypatch.setattr(gui, "NEO_PIECE_DIR", tmp_path)
     big, small = gui._piece_sets(fonts, "Neo")
     assert set(big) == set(small) == set("KQRBNPkqrbnp")
+
+
+def test_check_glow_and_king_badges_render_cleanly(fonts: gui._Fonts) -> None:
+    from minimax_chess.core.types import Outcome
+    pygame.display.init()
+    glow = gui._check_glow()
+    assert glow.get_size() == (gui.SQ, gui.SQ)
+    board = new_board()
+    for uci in ("f2f3", "e7e5", "g2g4", "d8h4"):
+        play(board, uci, None)
+    board.apply(("outcome", Outcome(BLACK, "checkmate")))
+    board.modal_open = False      # player clicked "View board": badges should draw
+    screen = pygame.Surface((gui.WIDTH, gui.HEIGHT))
+    big, small = gui._piece_sets(fonts, "Neo")
+    gui._draw_board(screen, board, fonts, big, False)
+    gui._draw_panel(screen, board, fonts, "White vs Black", False, True, small)
+    assert screen.get_at(gui.BTN_PIECES.center)[:3] != (0, 0, 0)
