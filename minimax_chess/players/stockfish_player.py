@@ -8,6 +8,7 @@ import os
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -22,7 +23,12 @@ ENV_VAR: Final[str] = "STOCKFISH_PATH"
 MIN_ELO: Final[int] = 1320                 # Stockfish's lowest UCI_Elo, the setting the report rated against
 DEFAULT_ELO: Final[int] = MIN_ELO
 DEFAULT_MOVETIME_MS: Final[int] = 1000
-COMMON_PATHS: Final[tuple[str, ...]] = (   # where packages put it when that folder is not on the PATH
+_VENV_STOCKFISH: Final[str] = os.path.join(
+    os.path.dirname(os.path.abspath(sys.executable)),
+    "stockfish.exe" if os.name == "nt" else "stockfish",
+)
+COMMON_PATHS: Final[tuple[str, ...]] = (   # where packages or ./setup put it when that folder is not on the PATH
+    _VENV_STOCKFISH,
     "/usr/games/stockfish",                # Debian and Ubuntu (apt install stockfish)
     "/opt/homebrew/bin/stockfish",         # Homebrew on Apple silicon
     "/usr/local/bin/stockfish",            # Homebrew on Intel, manual installs
