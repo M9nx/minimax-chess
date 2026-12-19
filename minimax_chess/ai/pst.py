@@ -1,4 +1,4 @@
-# Written by: Mostafa. PeSTO material values and piece-square tables (Chess Programming Wiki).
+# Written by: Hisham. PeSTO material values and piece-square tables (Chess Programming Wiki).
 # Source: https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function (values from Rofchade, via Pawel Koziol's TSCP version).
 # PeSTO piece-square tables by Ronald Friederich, via the Chess Programming Wiki (content licensed CC BY-SA 3.0): https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function
 # Tables are in printed order: the first row is rank 8 (a8..h8) and the last row is rank 1 (a1..h1).

@@ -1,4 +1,4 @@
-# Written by: Yahia. Optional UCI adapter so the engine can be rated in an arena (Stockfish at fixed strengths).
+# Written by: Mohey. Optional UCI adapter so the engine can be rated in an arena (Stockfish at fixed strengths).
 # Only ChessGame, alphabeta_search, the HARD preset and TranspositionTable do the work; the game rules stay in core/.
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ def handle(line: str, ctx: UciContext, out: Callable[[str], None]) -> bool:
     command, args = words[0], words[1:]
     if command == "uci":
         out("id name minimax-chess")
-        out("id author Mounir and contributors")
+        out("id author Mounir, Hisham, Yahia, Mostafa and Mohey")
         out("uciok")
     elif command == "isready":
         out("readyok")

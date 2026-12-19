@@ -1,4 +1,4 @@
-# Written by: Yahia. Transposition table keyed by the Zobrist hash.
+# Written by: Mounir. Transposition table keyed by the Zobrist hash.
 from __future__ import annotations
 
 from dataclasses import dataclass

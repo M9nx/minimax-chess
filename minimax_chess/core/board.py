@@ -1,4 +1,4 @@
-# Written by: Mounir. Square helpers, piece lookup, precomputed attack tables, board text.
+# Written by: Mostafa. Square helpers, piece lookup, precomputed attack tables, board text.
 from __future__ import annotations
 
 from minimax_chess.core.types import BLACK, BLACK_PIECES, FILES, WHITE, WHITE_PIECES, Color

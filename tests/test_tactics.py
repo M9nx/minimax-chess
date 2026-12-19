@@ -1,4 +1,4 @@
-# Written by: Mostafa. Tactics gate: the first 30 Win At Chess positions solved on Hard (needs tests/data/wac.epd).
+# Written by: Mohey. Tactics gate: the first 30 Win At Chess positions solved on Hard (needs tests/data/wac.epd).
 from __future__ import annotations
 
 import chess

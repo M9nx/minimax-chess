@@ -1,4 +1,4 @@
-# Written by: Hisham. Tests for the frozen value types and constants in core/types.py.
+# Written by: Mohey. Tests for the frozen value types and constants in core/types.py.
 from __future__ import annotations
 
 import dataclasses

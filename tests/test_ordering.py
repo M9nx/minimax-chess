@@ -1,4 +1,4 @@
-# Written by: Yahia. Tests for move ordering and the killer table.
+# Written by: Mohey. Tests for move ordering and the killer table.
 from __future__ import annotations
 
 import pytest

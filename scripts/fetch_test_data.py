@@ -1,4 +1,4 @@
-# Written by: Hisham. Downloads the test data (WAC, quiet-labeled.epd); never committed.
+# Written by: Mohey. Downloads the test data (WAC, quiet-labeled.epd); never committed.
 from __future__ import annotations
 
 import argparse

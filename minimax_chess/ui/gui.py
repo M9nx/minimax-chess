@@ -572,7 +572,7 @@ def _choose(screen: pygame.Surface, clock: pygame.time.Clock, fonts: _Fonts, tit
 
 
 LEVEL_CARDS: Final[list[tuple[str, str]]] = [
-    ("Easy", "Depth up to 2"),
+    ("Easy", "Depth up to 2, up to 0.5 s, sometimes a slightly weaker move"),
     ("Medium", "Depth up to 3, up to 1 s"),
     ("Hard", "Depth up to 5, up to 2 s")]
 MODE_CARDS: Final[list[tuple[str, str]]] = [

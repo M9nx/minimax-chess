@@ -1,4 +1,4 @@
-# Written by: Hisham. Shared test helpers: perft table, perft and divide (ours and python-chess), skip guards.
+# Written by: Mohey. Shared test helpers: perft table, perft and divide (ours and python-chess), skip guards.
 from __future__ import annotations
 
 import pathlib

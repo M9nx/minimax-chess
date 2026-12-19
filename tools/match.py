@@ -1,4 +1,4 @@
-# Written by: Yahia. Match tool: plays a series between two UCI engines (for example "python uci.py" vs "stockfish").
+# Written by: Mohey. Match tool: plays a series between two UCI engines (for example "python uci.py" vs "stockfish").
 # Legality and game end are judged with our own ChessGame; results go to a PGN file in results/ (ignored by git).
 from __future__ import annotations
 

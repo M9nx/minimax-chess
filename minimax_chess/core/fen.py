@@ -1,4 +1,4 @@
-# Written by: Mounir. Reads and writes FEN strings.
+# Written by: Mostafa. Reads and writes FEN strings.
 from __future__ import annotations
 
 from minimax_chess.core.board import parse_square, rank_of, square_name

@@ -1,4 +1,4 @@
-# Written by: Yahia. Zobrist keys and the full position hash. Imports only types.py (movegen imports this module).
+# Written by: Mounir. Zobrist keys and the full position hash. Imports only types.py (movegen imports this module).
 from __future__ import annotations
 
 import random

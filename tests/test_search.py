@@ -1,4 +1,4 @@
-# Written by: Mounir. Tests for Searcher and alphabeta_search: toy games, time cap, Easy randomness, ordering and mates.
+# Written by: Mohey. Tests for Searcher and alphabeta_search: toy games, time cap, Easy randomness, ordering and mates.
 from __future__ import annotations
 
 import os

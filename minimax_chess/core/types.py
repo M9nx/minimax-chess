@@ -1,5 +1,5 @@
 # minimax_chess/core/types.py
-# Written by: <name>. Shared value types and constants for every layer.
+# Written by: Mostafa. Shared value types and constants for every layer.
 from __future__ import annotations
 
 from dataclasses import dataclass

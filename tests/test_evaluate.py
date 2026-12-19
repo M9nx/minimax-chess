@@ -1,4 +1,4 @@
-# Written by: Mostafa. Unit tests for the static evaluation and game phase.
+# Written by: Mohey. Unit tests for the static evaluation and game phase.
 from __future__ import annotations
 
 from time import perf_counter

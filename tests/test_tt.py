@@ -1,4 +1,4 @@
-# Written by: Yahia. Tests for the transposition table.
+# Written by: Mohey. Tests for the transposition table.
 from __future__ import annotations
 
 from minimax_chess.ai.tt import Bound, TranspositionTable, TTEntry

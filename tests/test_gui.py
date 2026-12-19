@@ -61,7 +61,8 @@ def test_back_from_black_level_returns_to_white_level(monkeypatch: pytest.Monkey
 
 
 def test_level_cards_are_honest() -> None:
-    assert gui.LEVEL_CARDS == [("Easy", "Depth up to 2"), ("Medium", "Depth up to 3, up to 1 s"),
+    assert gui.LEVEL_CARDS == [("Easy", "Depth up to 2, up to 0.5 s, sometimes a slightly weaker move"),
+                               ("Medium", "Depth up to 3, up to 1 s"),
                                ("Hard", "Depth up to 5, up to 2 s")]
 
 

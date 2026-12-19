@@ -1,4 +1,4 @@
-# Written by: Hisham. Perft tests: node counts of ChessGame against the Perft page, with a divide diff on failure.
+# Written by: Mohey. Perft tests: node counts of ChessGame against the Perft page, with a divide diff on failure.
 from __future__ import annotations
 
 import os

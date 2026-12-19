@@ -1,4 +1,4 @@
-# Written by: Yahia. Rating tool: estimates Elo from a match score against an opponent of known rating.
+# Written by: Mohey. Rating tool: estimates Elo from a match score against an opponent of known rating.
 # Elo expects score s = 1 / (1 + 10 ** (-D / 400)) for a rating difference D, so D = -400 * log10(1 / s - 1).
 from __future__ import annotations
 

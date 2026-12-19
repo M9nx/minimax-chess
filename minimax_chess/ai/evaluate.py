@@ -1,4 +1,4 @@
-# Written by: Mostafa. Material plus tapered piece-square tables (PeSTO style).
+# Written by: Hisham. Material plus tapered piece-square tables (PeSTO style).
 from __future__ import annotations
 
 from typing import Final
