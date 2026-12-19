@@ -1006,6 +1006,9 @@ class _Board:
     premove: tuple[int, int] | None = None      # (from, to) to play as soon as it is the human's turn, if legal
     stockfish: Color | None = None              # the side Stockfish plays in AI vs Stockfish, else None
     failure: str = ""                           # why an external engine stopped mid-game (the game cannot go on)
+    clocks: dict[Color, float] = field(default_factory=lambda: {WHITE: 0.0, BLACK: 0.0})
+    clock_history: list[tuple[float, float]] = field(default_factory=list)   # (white_s, black_s) at each state
+    clock_t0: float = 0.0                       # monotonic timestamp when the current turn started
 
     def targets(self) -> list[Move]:
         """Return the legal moves of the selected piece."""
@@ -1036,7 +1039,10 @@ class _Board:
                 after = self.game.result(state, result.move)
                 self.message = f"Hint: {san(self.game, state, result.move, after)}  (depth {result.depth})"
         elif kind == "outcome":
-            self.outcome, self.outcome_t, self.modal_open = event[1], time.monotonic(), True
+            now = time.monotonic()
+            if self.clock_t0 > 0.0 and self.outcome is None and not (self.pace is not None and self.pace.paused):
+                self.clocks[self.state.turn] += max(0.0, now - self.clock_t0)
+            self.outcome, self.outcome_t, self.modal_open = event[1], now, True
             self.sounds = [end_sound(event[1], self.human)]  # replaces the move sound of the last move
         elif kind == "failed":   # the worker thread lost Stockfish; the board stays for review
             self.failure = event[1]
@@ -1045,6 +1051,7 @@ class _Board:
 
     def _new_state(self, new: State, move: Move | None) -> None:
         """Record a new position: a move was played, or the session went back (undo)."""
+        now = time.monotonic()
         undone = new in self.states
         if undone:
             idx = self.states.index(new)
@@ -1052,17 +1059,24 @@ class _Board:
             del self.moves[idx:]
             del self.move_objs[idx:]
             del self.evals[idx + 1:]
+            del self.clock_history[idx + 1:]
+            if self.clock_history:
+                w_s, b_s = self.clock_history[-1]
+                self.clocks = {WHITE: w_s, BLACK: b_s}
             self.anim = None
             self.outcome = None
             self.sounds.append("undo")
             self.premove = None
         else:
             if move is not None:
+                if self.clock_t0 > 0.0:
+                    self.clocks[self.state.turn] += max(0.0, now - self.clock_t0)
                 self.moves.append(san(self.game, self.state, move, new))
                 self.move_objs.append(move)
-                self.anim = (_slides(self.state.board, move), time.monotonic())
+                self.anim = (_slides(self.state.board, move), now)
             self.states.append(new)
             self.evals.append(self.next_eval)
+            self.clock_history.append((self.clocks[WHITE], self.clocks[BLACK]))
             if len(self.states) > 1:  # the starting position itself makes no sound
                 self.sounds.append(sound_for(self.game, new, move))
         self.next_eval = None
@@ -1072,8 +1086,21 @@ class _Board:
         self.selected = self.pending = self.drag = self.pre_selected = None
         self.view = None  # a new position snaps back to the live game
         self.message = ""
-        self.think_t0 = time.monotonic()
+        self.think_t0 = now
+        self.clock_t0 = now
         self._count_material()
+
+    def clock_seconds(self, side: Color, now: float | None = None) -> float:
+        """Return the elapsed thinking time in seconds for side (live tick while it is their active turn)."""
+        if self.view is not None and self.view < len(self.clock_history):
+            w_s, b_s = self.clock_history[self.view]
+            return w_s if side is WHITE else b_s
+        base = self.clocks[side]
+        paused = self.pace is not None and self.pace.paused
+        if self.outcome is None and not self.failure and not paused and self.state.turn is side and self.clock_t0 > 0.0:
+            t = time.monotonic() if now is None else now
+            return base + max(0.0, t - self.clock_t0)
+        return base
 
     def _count_material(self) -> None:
         """Work out which pieces each side has captured and who leads in material points."""
@@ -1223,6 +1250,16 @@ class _Board:
         if self.stockfish is not None:
             return ("Stockfish won" if o.winner == self.stockfish else "Our AI won"), reason
         return f"{'White' if o.winner is WHITE else 'Black'} won", reason
+
+
+def format_clock(seconds: float) -> str:
+    """Return elapsed seconds formatted as M:SS (or H:MM:SS once an hour has passed)."""
+    total = max(0, int(seconds))
+    mins, secs = divmod(total, 60)
+    hours, mins = divmod(mins, 60)
+    if hours:
+        return f"{hours}:{mins:02d}:{secs:02d}"
+    return f"{mins}:{secs:02d}"
 
 
 def _draw_king_badges(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
@@ -1547,7 +1584,7 @@ def _tiny_set(small: dict[str, pygame.Surface]) -> dict[str, pygame.Surface]:
 
 def _draw_bar(screen: pygame.Surface, b: _Board, fonts: _Fonts, small: dict[str, pygame.Surface], side: Color,
               y: int, waiting: bool, tiny: dict[str, pygame.Surface] | None = None) -> None:
-    """Draw one player bar's content: avatar, name, turn marker, think-time bar, captured pieces and lead."""
+    """Draw one player bar's content: avatar, name, turn marker, think-time bar, captured pieces, lead and clock."""
     bar = pygame.Rect(BAR_X, y, BAR_W, BAR_H)
     to_move = b.outcome is None and b.state.turn is side
     if to_move:  # the side to move gets a green outline
@@ -1569,13 +1606,20 @@ def _draw_bar(screen: pygame.Surface, b: _Board, fonts: _Fonts, small: dict[str,
             pygame.draw.rect(screen, (70, 68, 64), track, border_radius=2)
             share = min(1.0, (time.monotonic() - b.think_t0) / cap)
             pygame.draw.rect(screen, GREEN, (track.x, track.y, int(track.width * share), 4), border_radius=2)
-    right = bar.right - 16
+    clock_rect = pygame.Rect(bar.right - 78, y + 8, 66, BAR_H - 16)
+    paused = b.pace is not None and b.pace.paused
+    active_clock = to_move and not paused and b.view is None
+    pygame.draw.rect(screen, (52, 64, 44) if active_clock else (30, 29, 27), clock_rect, border_radius=6)
+    pygame.draw.rect(screen, GREEN_EDGE if active_clock else BORDER, clock_rect, 1, border_radius=6)
+    _text(screen, fonts.coord, format_clock(b.clock_seconds(side)), TEXT if active_clock else DIM,
+          clock_rect.center, center=True)
+    right = clock_rect.x - 14
     lead = b.lead if side is WHITE else -b.lead
-    if lead > 0:  # the material difference sits at the very end of the row
+    if lead > 0:  # the material difference sits just left of the clock pill
         text = fonts.small.render(f"+{lead}", True, DIM)
         right -= text.get_width()
         screen.blit(text, (right, y + BAR_H // 2 - text.get_height() // 2))
-        right -= 10
+        right -= 8
     icons = tiny if tiny is not None else small
     pieces = b.captured[side]
     if pieces:  # one row of small icons on a subtle pill so dark captured pieces remain crisp on the dark bar
@@ -1975,6 +2019,16 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         big, small = _piece_sets(fonts, PIECE_STYLES[prefs.pieces])
         tiny = _tiny_set(small)
 
+    def toggle_pause() -> None:
+        """Pause or resume AI vs AI while keeping the active clock accurate."""
+        if pace is None:
+            return
+        now = time.monotonic()
+        if not pace.paused and board.outcome is None and board.clock_t0 > 0.0:
+            board.clocks[board.state.turn] += max(0.0, now - board.clock_t0)
+        pace.toggle_pause()
+        board.clock_t0 = now
+
     while True:
         drain()
         for ev in pygame.event.get():
@@ -2022,7 +2076,7 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                 elif ev.key == pygame.K_END:
                     board.set_view(None)
                 elif pace is not None and ev.key == pygame.K_SPACE:
-                    pace.toggle_pause()
+                    toggle_pause()
                 elif pace is not None and ev.key == pygame.K_d:
                     pace.cycle_delay()
                 elif pace is not None and ev.key == pygame.K_s:
@@ -2075,7 +2129,7 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                     elif can_act:
                         ask_hint()
                 elif pace is not None and BTN_UNDO.collidepoint(ev.pos) and board.outcome is None:
-                    pace.toggle_pause()
+                    toggle_pause()
                 elif pace is not None and BTN_RESIGN.collidepoint(ev.pos):
                     pace.cycle_delay()
                 elif BTN_UNDO.collidepoint(ev.pos) and can_act:

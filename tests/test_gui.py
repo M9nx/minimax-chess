@@ -594,6 +594,21 @@ def test_missing_neo_pngs_fall_back_cleanly(fonts: gui._Fonts, monkeypatch: pyte
     assert set(big) == set(small) == set("KQRBNPkqrbnp")
 
 
+def test_format_clock_and_elapsed_clocks_follow_moves_and_undo() -> None:
+    assert gui.format_clock(0) == "0:00"
+    assert gui.format_clock(65.9) == "1:05"
+    assert gui.format_clock(3661) == "1:01:01"
+    board = new_board()
+    start = board.states[0]
+    board.clock_t0 = time.monotonic() - 12.0
+    assert board.clock_seconds(WHITE) >= 11.5
+    assert board.clock_seconds(BLACK) == 0.0
+    play(board, "e2e4", None)
+    assert board.clocks[WHITE] >= 11.5
+    board.apply(("state", start, None))   # undo restores clock snapshot
+    assert board.clocks[WHITE] == 0.0 and board.clocks[BLACK] == 0.0
+
+
 def test_check_glow_and_king_badges_render_cleanly(fonts: gui._Fonts) -> None:
     from minimax_chess.core.types import Outcome
     pygame.display.init()
