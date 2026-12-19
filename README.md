@@ -24,7 +24,7 @@ In the window: click a piece then a square, or drag it; `U` undo, `R` resign (pr
 
 ## Game modes and levels
 
-Human vs Human, Human vs AI, and AI vs AI. The AI has three levels:
+Human vs Human, Human vs AI, AI vs AI, and (in the window only) AI vs Stockfish. The AI has three levels:
 
 | Level | Search | Time per move |
 | --- | --- | --- |
@@ -33,6 +33,14 @@ Human vs Human, Human vs AI, and AI vs AI. The AI has three levels:
 | Hard | iterative deepening up to depth 5 (usually 3 to 4 within the cap), move ordering, transposition table | 2 s |
 
 Rating: about 1285 +/- 145 Elo (95%), from +7 =4 -9 in 20 games against Stockfish 19 at `UCI_Elo=1320`, 2 s per move ([report, section 5.6](docs/report.md#56-rating-against-stockfish)).
+
+### AI vs Stockfish
+
+The window's fourth mode plays our AI live against Stockfish. Stockfish is not part of this project (GPL-3.0); install it yourself, for example `apt install stockfish`, `brew install stockfish` or a build from stockfishchess.org. The game looks for it in `STOCKFISH_PATH` first, then `stockfish` on the PATH, then `/usr/games/stockfish`, `/opt/homebrew/bin/stockfish` and `/usr/local/bin/stockfish`:
+
+    STOCKFISH_PATH=/path/to/stockfish python main.py --gui
+
+Pick our AI's level, Stockfish's Elo (1320, Stockfish's lowest and the report's opponent, up to 2200; the value is clamped into the range the engine reports) and our AI's colour. Stockfish runs with `UCI_LimitStrength=true` and `Threads=1`, and gets the same time per move as our level (Easy 0.5 s, Medium 1 s, Hard 2 s). Pause, Delay and Step work as in AI vs AI. If Stockfish cannot be found or started, the window says so and goes back to the menu; the Stockfish process is stopped when the game ends, on New game and when the window closes.
 
 ## Run the tests
 
@@ -54,7 +62,7 @@ The layers live in the `minimax_chess/` package, and each one calls only the lay
 | --- | --- | --- |
 | 1. Presentation | `minimax_chess/ui/` | text and pygame front ends |
 | 2. Application | `minimax_chess/app/` | game loop, modes, history and undo |
-| 3. Players | `minimax_chess/players/` | human and AI players, one `get_move(game, state)` |
+| 3. Players | `minimax_chess/players/` | human, AI and Stockfish (external, UCI) players, one `get_move(game, state)` |
 | 4. AI | `minimax_chess/ai/` | search, evaluation, difficulty presets |
 | 5. Rules | `minimax_chess/core/` | board, legal moves, check, draws, FEN, hashing |
 
@@ -85,7 +93,7 @@ All commits were made from the M9nx account.
 - Win At Chess positions from jdart1/arasan-chess (`tests/wacnew.epd`, MIT terms, Jon Dart): downloaded by `scripts/fetch_test_data.py`, not committed.
 - `quiet-labeled.epd` from KierenP/ChessTrainingSets (MIT): downloaded for optional tuning, not committed. See `tests/data/README.md` for sources.
 - python-chess (GPL-3.0): used only in `tests/` as an accuracy reference, never in the game.
-- Stockfish (GPL-3.0): only a rating opponent for `tools/match.py` on the developer's machine, not included.
+- Stockfish (GPL-3.0): a rating opponent for `tools/match.py` and the opponent in the optional AI vs Stockfish mode, run as a separate program over UCI on the user's machine; not included.
 - Russell and Norvig, *Artificial Intelligence: A Modern Approach*, "Adversarial Search and Games": the Minimax and alpha-beta pseudocode the search follows.
 
 ## Licence
