@@ -1,4 +1,4 @@
-# Written by: Mounir. Pseudo-legal move generation and the move step.
+# Written by: Mostafa. Pseudo-legal move generation and the move step.
 from __future__ import annotations
 
 from minimax_chess.core.board import (

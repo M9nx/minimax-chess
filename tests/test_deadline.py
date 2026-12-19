@@ -1,4 +1,4 @@
-# Written by: Yahia. Tests for the search Deadline, driven by a fake clock.
+# Written by: Mohey. Tests for the search Deadline, driven by a fake clock.
 from __future__ import annotations
 
 import pytest

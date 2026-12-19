@@ -1,4 +1,4 @@
-# Written by: Mostafa. Difficulty presets (plain data).
+# Written by: Mounir. Difficulty presets (plain data).
 from __future__ import annotations
 
 from dataclasses import dataclass

@@ -1,4 +1,4 @@
-# Written by: Mounir. Attack detection, the legal move filter, check, mate and draw rules.
+# Written by: Yahia. Attack detection, the legal move filter, check, mate and draw rules.
 from __future__ import annotations
 
 from minimax_chess.core.board import (

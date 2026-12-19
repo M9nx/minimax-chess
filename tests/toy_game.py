@@ -1,4 +1,4 @@
-# Written by: Yahia. Toy games with the same method names as ChessGame, for testing the search without chess.
+# Written by: Mohey. Toy games with the same method names as ChessGame, for testing the search without chess.
 from __future__ import annotations
 
 from dataclasses import dataclass

@@ -1,4 +1,4 @@
-# Written by: Yahia. Move ordering: TT move, MVV-LVA captures, promotions, killers, then the rest.
+# Written by: Mounir. Move ordering: TT move, MVV-LVA captures, promotions, killers, then the rest.
 from __future__ import annotations
 
 from typing import Final

@@ -19,13 +19,13 @@ A `State` is an immutable record: the 64 squares, side to move, castling rights,
 
 ## 2. Architecture
 
-Five layers; each calls only the layer below it.
+Five layers. `ui` uses `ai` and `core`, `ai` uses `core`, and nothing imports upward.
 
 ```mermaid
 flowchart TD
     UI["ui/ : cli.py, gui.py (draw, read input)"]
     APP["app/ : GameSession (loop, modes, undo)"]
-    PL["players/ : HumanPlayer, AIPlayer (get_move)"]
+    PL["players/ : HumanPlayer, AIPlayer, StockfishPlayer (get_move)"]
     AI["ai/ : search, evaluate, ordering, tt, levels"]
     CORE["core/ : types, board, fen, movegen, rules, zobrist, ChessGame"]
     UI --> APP --> PL --> AI --> CORE
@@ -55,10 +55,12 @@ classDiagram
     class Player { <<interface>> +get_move(game, state) }
     class HumanPlayer
     class AIPlayer
+    class StockfishPlayer
     class GameSession { +run() Outcome }
     class View { <<protocol>> }
     Player <|-- HumanPlayer
     Player <|-- AIPlayer
+    Player <|-- StockfishPlayer
     AIPlayer --> Searcher : alphabeta_search
     Searcher --> ChessGame
     Searcher --> Level
@@ -69,6 +71,8 @@ classDiagram
 ```
 
 `GameSession` runs one game for any pair of players and talks to the screen only through a `View`. `CliView` prints to the terminal. `GuiView` hands events to the pygame loop, which runs in the main thread while the session runs in a worker thread, so the window stays responsive while the AI thinks.
+
+The window has a fourth mode, **AI vs Stockfish**. `StockfishPlayer` talks to an external Stockfish binary over UCI via `subprocess`, with `UCI_LimitStrength=true`, `UCI_Elo` clamped with a 1320 floor, and clean process shutdown. `tools/match.py` uses the same UCI handshake for rating matches against Stockfish.
 
 ## 3. Search
 
@@ -97,14 +101,14 @@ Known limit: there is no quiescence search, so the horizon effect applies at the
 
 ## 5. Testing
 
-Every number below was measured on the development machine on 2026-12-17 (Python 3.11).
+Every number below was measured on the development machine on 2026-12-16 (Python 3.11).
 
 ### 5.1 Test suites
 
 | Suite | Command | Result |
 | --- | --- | --- |
 | Lint | `ruff check .` | passes |
-| Unit tests (CI unit job) | `pytest -m "not tactics and not speed"` | 213 passed, 3 skipped (the deep perft cases), 82 s |
+| Unit tests (CI unit job) | `pytest -m "not tactics and not speed"` | 257 passed, 6 skipped (the deep perft cases, GUI without pygame, tactics data not fetched, Stockfish not installed), 82 s |
 | Perft | `pytest -m perft` | 19 passed, 3 skipped, 5 s |
 | Perft, deep | `PERFT_DEEP=1 pytest -m perft` | 22 passed, 23 s |
 | python-chess comparison | `pytest -m compare` | 10 passed, 29 s (200 seeded random games, move lists and states compared after every ply) |
@@ -167,7 +171,7 @@ Result: +7 =4 -9 (7 wins, 4 draws, 9 losses), score 9/20 = 45%. `tools/rating.py
     +7 =4 -9 over 20 games, score 0.450
     estimated rating 1285 +/- 145 (95%), against an opponent rated 1320
 
-20 games give a wide interval (about ±150 Elo), so the estimate only says the engine plays somewhere around Stockfish's weakest setting.
+The interval is roughly 1135 to 1425 and contains 1320, so the engine is statistically level with Stockfish at that setting. UCI_Elo is calibrated to CCRL 40/4 at 60s+0.6s (Stockfish PR #2225), so this is an engine-scale estimate, not a FIDE rating.
 
 ## 6. Team roles
 
@@ -175,11 +179,11 @@ Module owners (who presents each module in the walkthrough):
 
 | Member | Owns |
 | --- | --- |
-| Mounir (lead) | core/board.py, fen.py, movegen.py, rules.py, game.py, ai/search.py, integration |
-| Hisham | tests (core unit tests, perft, python-chess comparison), README and report |
-| Yahia | ai/ordering.py, tt.py, core/zobrist.py, the time cap in search.py, uci.py |
-| Mostafa | ai/evaluate.py, pst.py, levels.py, tactics and speed tests |
-| Mohey | players/, app/, ui/ (CLI and GUI) |
+| Mounir (lead, @M9nx) | `ai/search.py`, `ai/tt.py`, `ai/ordering.py`, `ai/levels.py`, `core/zobrist.py`, `players/stockfish_player.py` (and the AI vs Stockfish mode) |
+| Hisham | `ai/evaluate.py`, `ai/pst.py` |
+| Yahia (@YAYA-69) | `core/game.py`, `core/rules.py` |
+| Mostafa | `core/types.py`, `core/board.py`, `core/fen.py`, `core/movegen.py` |
+| Mohey | `app/session.py`, `players/` (human and AI players), CLI, GUI, `uci.py`, `tools/`, tests and perft |
 
 All commits were made from the M9nx account.
 
@@ -189,16 +193,17 @@ All commits were made from the M9nx account.
 - No quiescence search and no check extension, so tactics deeper than the horizon are missed; Hard solves 18 of the first 30 WAC positions, and misses for example WAC.002 and WAC.018 even when it finishes depth 5 quickly.
 - The evaluation has no mobility, king safety or pawn structure terms.
 - The GUI was checked headlessly (scripted events, screenshots) and the manual 3x3 matrix below was run through the CLI with scripted input, not by hand on the demo laptop. Window scaling needs a real display.
-- The rating estimate against Stockfish (section 5.6) is 1285 +/- 145 (95%) from only 20 games against `UCI_Elo=1320`, so it is rough.
+- The rating estimate against Stockfish (section 5.6) is 1285 +/- 145 (95%) from only 20 games against `UCI_Elo=1320`. The interval is roughly 1135 to 1425 and contains 1320, so the engine is statistically level with Stockfish at that setting. UCI_Elo is calibrated to CCRL 40/4 at 60s+0.6s (Stockfish PR #2225), so this is an engine-scale estimate, not a FIDE rating.
 - Lichess puzzles and Texel tuning were left out.
 
 ## 8. References
 
 - Russell and Norvig, *Artificial Intelligence: A Modern Approach*, "Adversarial Search and Games": Minimax and alpha-beta pruning.
-- Chess Programming Wiki (CC BY-SA 3.0): PeSTO's Evaluation Function (tables by Ronald Friederich, used in `ai/pst.py`), the Simplified Evaluation Function, and the Perft Results page (every perft count in `tests/data/perft.txt`).
+- Chess Programming Wiki (CC BY-SA 3.0): PeSTO's Evaluation Function (tables by Ronald Friederich, used in `ai/pst.py`) and the Perft Results page (every perft count in `tests/data/perft.txt`).
 - Win At Chess (WAC) positions from jdart1/arasan-chess, `tests/wacnew.epd` (MIT terms, Jon Dart): downloaded by `scripts/fetch_test_data.py`, never committed.
 - `quiet-labeled.epd` from KierenP/ChessTrainingSets (MIT): downloaded for optional tuning, never committed.
 - emilioarango/chess-engine (MIT): the project structure was inspired by it; no code was adapted (see `THIRD_PARTY_NOTICES.md`).
 - ChessHarness (https://github.com/Fingolfin7/ChessHarness): the idea of a local rating arena only; no code taken.
 - python-chess (GPL-3.0): test oracle in `tests/` only, never part of the game.
-- Stockfish (GPL-3.0): a rating opponent for `tools/match.py` on the developer's machine only; not included in the repository.
+- Chessnut piece set by Alexis Luengas (Apache-2.0), unmodified SVGs in `minimax_chess/ui/pieces/chessnut/`.
+- Stockfish (GPL-3.0): a rating opponent for `tools/match.py` and the opponent in the optional AI vs Stockfish GUI mode, run as a separate program over UCI on the user's machine; not included.

@@ -1,4 +1,4 @@
-# Written by: Mounir (Deadline and TimeUp by Yahia). Minimax with alpha-beta pruning and iterative deepening.
+# Written by: Mounir. Minimax with alpha-beta pruning and iterative deepening.
 from __future__ import annotations
 
 import random

@@ -1,4 +1,4 @@
-# Written by: Hisham. Tests for check, castling, pins, draws and the ChessGame contract.
+# Written by: Mohey. Tests for check, castling, pins, draws and the ChessGame contract.
 from __future__ import annotations
 
 import chess

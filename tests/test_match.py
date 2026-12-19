@@ -1,4 +1,4 @@
-# Written by: Yahia. Tests for tools/match.py: reading an engine's UCI_Elo range and clamping the requested value.
+# Written by: Mohey. Tests for tools/match.py: reading an engine's UCI_Elo range and clamping the requested value.
 from __future__ import annotations
 
 from tools.match import clamp_option, option_range

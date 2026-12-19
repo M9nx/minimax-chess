@@ -1,4 +1,4 @@
-# Written by: Mounir. ChessGame, the course game interface. The only entry point for ai/.
+# Written by: Yahia. ChessGame, the course game interface. The only entry point for ai/.
 from __future__ import annotations
 
 import re

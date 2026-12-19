@@ -1,3 +1,4 @@
+# Written by: Mohey. Import guard: fails if any file outside tests/ imports python-chess.
 import pathlib
 import re
 

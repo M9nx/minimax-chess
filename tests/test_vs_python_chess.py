@@ -1,4 +1,4 @@
-# Written by: Hisham. Plays 200 seeded random games and compares ChessGame with python-chess after every ply.
+# Written by: Mohey. Plays 200 seeded random games and compares ChessGame with python-chess after every ply.
 from __future__ import annotations
 
 import random

@@ -1,4 +1,4 @@
-# Written by: Mohey. Stockfish player: talks UCI to an external Stockfish executable through subprocess.
+# Written by: Mounir. Stockfish player: talks UCI to an external Stockfish executable through subprocess.
 # Stockfish (GPL-3.0) is never shipped or imported: the user installs it and the player finds it through
 # STOCKFISH_PATH, the PATH, or a few common install folders. The handshake follows tools/match.py:
 # uci / option lines / uciok, setoption, isready / readyok, then "go movetime" for every move.

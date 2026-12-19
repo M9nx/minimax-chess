@@ -24,8 +24,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements-dev.txt
-      # Exit code 5 = no tests selected (all stubs skip). Remove the tolerance when the real tests land.
-      - run: pytest -m perft || [ $? -eq 5 ]
+      - run: pytest -m perft
 
   compare:
     runs-on: ubuntu-latest
@@ -35,8 +34,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements-dev.txt
-      # Exit code 5 = no tests selected (all stubs skip). Remove the tolerance when the real tests land.
-      - run: pytest -m compare || [ $? -eq 5 ]
+      - run: pytest -m compare
 
   tactics:
     runs-on: ubuntu-latest
@@ -46,11 +44,9 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements-dev.txt
-      # Stub until task #9 lands; remove the tolerance then.
-      - run: python scripts/fetch_test_data.py || echo "fetch_test_data is still a stub"
-      # Gate: at least 12 of the first 30 WAC positions solved on Hard at 2 s per move.
-      # Exit code 5 = no tests selected (all stubs skip). Remove the tolerance when the real tests land.
-      - run: pytest -m tactics || [ $? -eq 5 ]
+      - run: python scripts/fetch_test_data.py
+      # Gate: at least 15 of the first 30 WAC positions solved on Hard at 2 s per move (MIN_SOLVED = 15).
+      - run: pytest -m tactics
 
   speed:
     runs-on: ubuntu-latest
@@ -62,5 +58,4 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements-dev.txt
-      # Exit code 5 = no tests selected (all stubs skip). Remove the tolerance when the real tests land.
-      - run: pytest -m speed || [ $? -eq 5 ]
+      - run: pytest -m speed

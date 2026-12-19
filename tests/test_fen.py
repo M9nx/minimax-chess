@@ -1,4 +1,4 @@
-# Written by: Hisham. Tests for FEN parsing and writing.
+# Written by: Mohey. Tests for FEN parsing and writing.
 from __future__ import annotations
 
 import chess

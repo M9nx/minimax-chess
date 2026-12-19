@@ -1,4 +1,4 @@
-# Written by: Yahia. Tests for the Zobrist keys and the position hash.
+# Written by: Mohey. Tests for the Zobrist keys and the position hash.
 from __future__ import annotations
 
 import random

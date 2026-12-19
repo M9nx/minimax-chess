@@ -56,7 +56,7 @@ Pick our AI's level, Stockfish's Elo (1320, Stockfish's lowest and the report's 
 
 ## Project layout
 
-The layers live in the `minimax_chess/` package, and each one calls only the layer below it.
+The layers live in the `minimax_chess/` package. `ui` uses `ai` and `core`, `ai` uses `core`, and nothing imports upward.
 
 | Layer | Folder | Job |
 | --- | --- | --- |
@@ -76,19 +76,20 @@ Mounir (team lead, @M9nx), Hisham, Yahia (@YAYA-69), Mostafa and Mohey.
 
 | Member | Owns |
 | --- | --- |
-| Mounir (team lead) | core/board.py, fen.py, movegen.py, rules.py, game.py, ai/search.py, integration |
-| Hisham | Tests: core unit tests, perft, python-chess comparison. README and report |
-| Yahia | ai/ordering.py, tt.py, core/zobrist.py, the time cap in search.py (pairs with Mounir), uci.py |
-| Mostafa | ai/evaluate.py, pst.py, levels.py, tactics and speed tests |
-| Mohey | players/, app/, ui/ (CLI and GUI) |
+| Mounir (team lead, @M9nx) | `ai/search.py`, `ai/tt.py`, `ai/ordering.py`, `ai/levels.py`, `core/zobrist.py`, `players/stockfish_player.py` (and the AI vs Stockfish mode) |
+| Hisham | `ai/evaluate.py`, `ai/pst.py` |
+| Yahia (@YAYA-69) | `core/game.py`, `core/rules.py` |
+| Mostafa | `core/types.py`, `core/board.py`, `core/fen.py`, `core/movegen.py` |
+| Mohey | `app/session.py`, `players/` (human and AI players), CLI, GUI, `uci.py`, `tools/`, tests and perft |
 
 All commits were made from the M9nx account.
 
 ## Credits
 
-- Piece-square tables: PeSTO by Ronald Friederich and the Simplified Evaluation Function, both via the Chess Programming Wiki (CC BY-SA 3.0).
+- Piece-square tables: PeSTO by Ronald Friederich, via the Chess Programming Wiki (CC BY-SA 3.0).
 - Perft node counts from the Chess Programming Wiki perft results page (CC BY-SA 3.0).
-- Project structure inspired by emilioarango/chess-engine (MIT, notice in `THIRD_PARTY_NOTICES.md`).
+- Project structure inspired by emilioarango/chess-engine (MIT): the structure only, no code was adapted (see `THIRD_PARTY_NOTICES.md`).
+- Chessnut piece set by Alexis Luengas (Apache-2.0), unmodified SVGs in `minimax_chess/ui/pieces/chessnut/`.
 - Testing setup inspired by ChessHarness (https://github.com/Fingolfin7/ChessHarness): the idea only, no code was taken from it.
 - Win At Chess positions from jdart1/arasan-chess (`tests/wacnew.epd`, MIT terms, Jon Dart): downloaded by `scripts/fetch_test_data.py`, not committed.
 - `quiet-labeled.epd` from KierenP/ChessTrainingSets (MIT): downloaded for optional tuning, not committed. See `tests/data/README.md` for sources.

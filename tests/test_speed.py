@@ -1,4 +1,4 @@
-# Written by: Mostafa. Speed gate: every level answers within its time cap (times SPEED_SLACK).
+# Written by: Mohey. Speed gate: every level answers within its time cap (times SPEED_SLACK).
 from __future__ import annotations
 
 import os

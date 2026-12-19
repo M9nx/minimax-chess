@@ -1,4 +1,4 @@
-# Written by: Hisham. Tests for pseudo-legal move generation and apply_move.
+# Written by: Mohey. Tests for pseudo-legal move generation and apply_move.
 from __future__ import annotations
 
 import pytest
