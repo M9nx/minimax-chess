@@ -579,3 +579,16 @@ def test_a_stockfish_failure_stops_the_thinking_and_is_shown(fonts: gui._Fonts) 
 def test_the_new_menu_cards_are_not_cut_off(fonts: gui._Fonts) -> None:
     for label, note in gui.MODE_CARDS + gui.ELO_CARDS + gui.SIDE_CARDS:
         assert fonts.small.size(note)[0] <= 500 - 96, note     # _choose cards are 500 wide, 96 px go to the badge
+
+
+# ---- Neo pieces, layout additions, clocks, FEN/PGN export and visual helpers -----------------------------------
+def test_the_neo_set_ships_all_twelve_pngs_and_is_default() -> None:
+    assert gui.PIECE_STYLES[0] == "Neo"
+    names = {p.name for p in gui.NEO_PIECE_DIR.iterdir()}
+    assert {c + k + ".png" for c in "wb" for k in "kqrbnp"} <= names
+
+
+def test_missing_neo_pngs_fall_back_cleanly(fonts: gui._Fonts, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(gui, "NEO_PIECE_DIR", tmp_path)
+    big, small = gui._piece_sets(fonts, "Neo")
+    assert set(big) == set(small) == set("KQRBNPkqrbnp")

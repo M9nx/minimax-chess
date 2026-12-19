@@ -2,8 +2,9 @@
 # The GUI is a thin front end: the session runs in a worker thread, GuiView sends its updates to the
 # pygame main loop through a queue, and a second queue carries the player's clicks and keys back as text
 # (for example "e2e4") through the HumanPlayer's input_fn. The GUI only highlights what game.actions returns.
-# Pieces are the Chessnut SVG set (Apache-2.0, by Alexis Luengas, in ui/pieces/chessnut with its licence), with
-# Unicode glyphs from a system font as the fallback (P switches). Every sound is synthesised here from sine waves.
+# Pieces default to the Neo PNG set (from adityaanilraut/Chess-engine/Images), with the Chessnut SVG set
+# (Apache-2.0, by Alexis Luengas, in ui/pieces/chessnut with its licence) and Unicode glyphs as alternatives
+# (P or the Pieces button switches). Every sound is synthesised here from sine waves.
 # AI vs Stockfish runs an external Stockfish through players/stockfish_player.py; this file only owns its lifetime.
 from __future__ import annotations
 
@@ -86,9 +87,10 @@ BTN_RESIGN: Final[pygame.Rect] = pygame.Rect(PANEL_X + BTN_W + 10, 600, BTN_W, 5
 BTN_HINT: Final[pygame.Rect] = pygame.Rect(PANEL_X, 660, BTN_W, 50)        # Hint, or Step in AI vs AI
 BTN_FLIP: Final[pygame.Rect] = pygame.Rect(PANEL_X + BTN_W + 10, 660, BTN_W, 50)
 BTN_NEW: Final[pygame.Rect] = pygame.Rect(PANEL_X, 720, BTN_W, 50)
-ICON_W: Final[int] = (BTN_W - 10) // 2
+ICON_W: Final[int] = (BTN_W - 16) // 3
 BTN_SOUND: Final[pygame.Rect] = pygame.Rect(PANEL_X + BTN_W + 10, 720, ICON_W, 50)
-BTN_THEME: Final[pygame.Rect] = pygame.Rect(BTN_SOUND.right + 10, 720, ICON_W, 50)
+BTN_THEME: Final[pygame.Rect] = pygame.Rect(BTN_SOUND.right + 8, 720, ICON_W, 50)
+BTN_PIECES: Final[pygame.Rect] = pygame.Rect(BTN_THEME.right + 8, 720, BTN_W - 2 * ICON_W - 16, 50)
 MODAL: Final[pygame.Rect] = pygame.Rect(BOARD_X + 4 * SQ - 210, BOARD_Y + 4 * SQ - 165, 420, 330)
 MODAL_REMATCH: Final[pygame.Rect] = pygame.Rect(MODAL.x + 24, MODAL.bottom - 146, MODAL.width - 48, 52)
 MODAL_NEW: Final[pygame.Rect] = pygame.Rect(MODAL.x + 24, MODAL.bottom - 80, 178, 52)
@@ -138,8 +140,9 @@ MARK_RED: Final[tuple[int, int, int, int]] = (235, 97, 80, 205)   # a right-clic
 ARROW_COLOURS: Final[dict[str, tuple[int, int, int, int]]] = {   # right-drag arrows: plain, with Shift, with Ctrl
     "orange": (255, 170, 0, 200), "green": (110, 190, 60, 200), "blue": (60, 150, 235, 200)}
 HINT_LEVEL: Final[Level] = HARD   # the search a Hint runs: the strongest level (depth up to 5, at most 2 s)
+NEO_PIECE_DIR: Final[Path] = Path(__file__).parent / "pieces" / "neo"   # PNG piece set (adityaanilraut/Chess-engine)
 PIECE_DIR: Final[Path] = Path(__file__).parent / "pieces" / "chessnut"   # the SVG piece set and its licence
-PIECE_STYLES: Final[tuple[str, ...]] = ("Chessnut", "Glyphs")
+PIECE_STYLES: Final[tuple[str, ...]] = ("Neo", "Chessnut", "Glyphs")
 FONT_NAMES: Final[str] = "dejavusans,notosanssymbols2,segoeuisymbol,applesymbols,freeserif,arial"
 
 
@@ -350,6 +353,13 @@ def _piece_surface(font: pygame.font.Font, glyphs: bool, piece: str) -> pygame.S
     return surf
 
 
+def _png_piece(piece: str, size: int) -> pygame.Surface:
+    """Load one Neo PNG piece (from adityaanilraut/Chess-engine/Images) smoothly scaled to size x size pixels."""
+    name = ("w" if piece.isupper() else "b") + piece.lower() + ".png"
+    raw = pygame.image.load(str(NEO_PIECE_DIR / name))
+    return pygame.transform.smoothscale(raw, (size, size))
+
+
 def _svg_piece(piece: str, size: int) -> pygame.Surface:
     """Load one Chessnut SVG piece rendered at size x size pixels (the file's width and height are set on loading)."""
     name = ("w" if piece.isupper() else "b") + piece.upper() + ".svg"
@@ -359,13 +369,20 @@ def _svg_piece(piece: str, size: int) -> pygame.Surface:
     return pygame.image.load(io.BytesIO(data), name)
 
 
-def _piece_sets(fonts: _Fonts, style: str = "Chessnut") -> tuple[dict[str, pygame.Surface], dict[str, pygame.Surface]]:
+def _piece_sets(fonts: _Fonts, style: str = "Neo") -> tuple[dict[str, pygame.Surface], dict[str, pygame.Surface]]:
     """Return the large and the small surface of every piece letter, in the style asked for.
 
-    "Chessnut" uses the SVG set; if it cannot be loaded (no SVG support in this pygame build, or files missing), the
-    glyph pieces are used instead, so the GUI always starts.
+    "Neo" uses the PNG set; "Chessnut" uses the SVG set. If a graphical set cannot be loaded (files missing, or no
+    SVG support in this pygame build), it falls back cleanly so the GUI always starts.
     """
     letters = WHITE_PIECES + BLACK_PIECES
+    if style == "Neo":
+        try:
+            big = {p: _png_piece(p, int(SQ * 0.96)) for p in letters}
+            small = {p: _png_piece(p, 36) for p in letters}
+            return big, small
+        except (pygame.error, OSError):
+            style = "Chessnut"
     if style == "Chessnut":
         try:
             big = {p: _svg_piece(p, int(SQ * 0.86)) for p in letters}
@@ -508,7 +525,11 @@ def _menu_base(fonts: _Fonts, title: str, rects: list[pygame.Rect], options: lis
         base.blit(glow, (cx - 90, 104 - 90))
     pygame.draw.circle(base, GREEN_EDGE, (cx, 108), 44)
     pygame.draw.circle(base, GREEN, (cx, 105), 44)
-    _text(base, fonts.display, "♞" if fonts.has_glyphs else "C", (24, 44, 14), (cx, 104), center=True)
+    try:
+        emblem = _png_piece("n", 62)
+        base.blit(emblem, emblem.get_rect(center=(cx, 103)))
+    except (pygame.error, OSError):
+        _text(base, fonts.display, "♞" if fonts.has_glyphs else "C", (24, 44, 14), (cx, 104), center=True)
     _text(base, fonts.display, "Chess AI", TEXT, (cx, 196), center=True)
     _text(base, fonts.small, "Minimax with alpha-beta pruning", DIM, (cx, 240), center=True)
     _text(base, fonts.head, title, TEXT, (cx, 304), center=True)
@@ -1483,7 +1504,7 @@ def _draw_bar(screen: pygame.Surface, b: _Board, fonts: _Fonts, small: dict[str,
         pygame.draw.rect(screen, GREEN_EDGE, bar, 2, border_radius=10)
     avatar = pygame.Rect(bar.x + 10, y + 5, BAR_H - 10, BAR_H - 10)
     pygame.draw.rect(screen, (72, 70, 66) if side is WHITE else (214, 212, 206), avatar, border_radius=7)
-    glyph = small["K" if side is WHITE else "k"]   # an SVG king, a glyph king, or the letter K
+    glyph = small["K" if side is WHITE else "k"]   # a Neo/SVG/glyph king
     screen.blit(glyph, glyph.get_rect(center=avatar.center))
     name = b.names[0 if side is WHITE else 1]
     _text(screen, fonts.bold, name, TEXT, (avatar.right + 14, y + 3))
@@ -1546,7 +1567,8 @@ def _move_cells(b: _Board) -> list[tuple[int, pygame.Rect]]:
     return cells
 
 
-def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, waiting: bool, sound_on: bool) -> None:
+def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, waiting: bool, sound_on: bool,
+                small: dict[str, pygame.Surface] | None = None) -> None:
     """Draw the right-hand panel: heading, move list, status card and the buttons."""
     lines, title_font = _title_lines(fonts, title)
     top = 8 if len(lines) == 2 else 16
@@ -1554,7 +1576,7 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
     for n, line in enumerate(lines):
         _text(screen, title_font, line, TEXT, (PANEL_X, top + n * line_h), width=PANEL_W)
     keys = "Space pause  ·  D delay  ·  F flip  ·  H help" if b.pace is not None else \
-        "U undo  ·  R resign  ·  F flip  ·  H help"
+        "U undo  ·  R resign  ·  F flip  ·  P pieces"
     _text(screen, fonts.caption, keys, MUTED, (PANEL_X, 54 if len(lines) == 1 else top + 2 * line_h + 2), width=PANEL_W)
     _overline(screen, fonts.label, "Moves", DIM, (MOVES_RECT.x + 18, MOVES_RECT.y + 15))
     hint = fonts.caption.render("click or use ← → to review", True, MUTED)
@@ -1636,26 +1658,33 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
     _button(screen, fonts.bold, BTN_THEME, "")
     _, bright, dusk = THEMES[b.prefs.theme]  # two little squares show the board colours of the theme
     for k, colour in enumerate((bright, dusk)):
-        pygame.draw.rect(screen, colour, (BTN_THEME.centerx - 15 + k * 15, BTN_THEME.centery - 11, 15, 22),
+        pygame.draw.rect(screen, colour, (BTN_THEME.centerx - 13 + k * 13, BTN_THEME.centery - 10, 13, 20),
                          border_top_left_radius=4 if k == 0 else 0, border_bottom_left_radius=4 if k == 0 else 0,
                          border_top_right_radius=4 if k == 1 else 0, border_bottom_right_radius=4 if k == 1 else 0)
+    _button(screen, fonts.bold, BTN_PIECES, "")
+    if small is not None and "N" in small:
+        icon = pygame.transform.smoothscale(small["N"], (28, 28))
+        screen.blit(icon, icon.get_rect(center=BTN_PIECES.center))
+    else:
+        _text(screen, fonts.bold, "♞" if fonts.has_glyphs else "N", TEXT, BTN_PIECES.center, center=True)
     _tooltip(screen, fonts, BTN_SOUND, f"Sound {'on' if sound_on else 'off'}  (M)")
     _tooltip(screen, fonts, BTN_THEME, f"Board: {THEMES[b.prefs.theme][0]}  (T)")
+    _tooltip(screen, fonts, BTN_PIECES, f"Pieces: {PIECE_STYLES[b.prefs.pieces]}  (P)")
     hint_tip = "One move while paused  (S)" if b.pace is not None else f"Suggest a move, {HINT_LEVEL.name} search  (I)"
     _tooltip(screen, fonts, BTN_HINT, hint_tip)
 
 
 def _speaker(screen: pygame.Surface, center: tuple[int, int], on: bool) -> None:
     """Draw a small speaker: with sound waves when sound is on, crossed out when it is off."""
-    x, y = center[0] - 10, center[1]
-    pygame.draw.rect(screen, TEXT, (x - 6, y - 5, 6, 10))
-    pygame.draw.polygon(screen, TEXT, [(x, y - 5), (x + 8, y - 11), (x + 8, y + 11), (x, y + 5)])
+    x, y = center[0] - 7, center[1]
+    pygame.draw.rect(screen, TEXT, (x - 5, y - 4, 5, 8))
+    pygame.draw.polygon(screen, TEXT, [(x, y - 4), (x + 7, y - 10), (x + 7, y + 10), (x, y + 4)])
     if on:
-        for r in (7, 12):
-            pygame.draw.arc(screen, TEXT, (x + 8 - r, y - r, 2 * r, 2 * r), -0.8, 0.8, 2)
+        for r in (6, 10):
+            pygame.draw.arc(screen, TEXT, (x + 7 - r, y - r, 2 * r, 2 * r), -0.8, 0.8, 2)
     else:
-        pygame.draw.line(screen, RED, (x + 12, y - 6), (x + 22, y + 6), 3)
-        pygame.draw.line(screen, RED, (x + 22, y - 6), (x + 12, y + 6), 3)
+        pygame.draw.line(screen, RED, (x + 10, y - 5), (x + 19, y + 5), 3)
+        pygame.draw.line(screen, RED, (x + 19, y - 5), (x + 10, y + 5), 3)
 
 
 def _tooltip(screen: pygame.Surface, fonts: _Fonts, rect: pygame.Rect, text: str) -> None:
@@ -1879,6 +1908,13 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         else:
             board.resign_until = now + 3.0
 
+    def cycle_pieces() -> None:
+        """Switch to the next piece set (Neo -> Chessnut -> Glyphs)."""
+        nonlocal big, small, tiny
+        prefs.pieces = (prefs.pieces + 1) % len(PIECE_STYLES)
+        big, small = _piece_sets(fonts, PIECE_STYLES[prefs.pieces])
+        tiny = _tiny_set(small)
+
     while True:
         drain()
         for ev in pygame.event.get():
@@ -1914,9 +1950,7 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                 elif ev.key == pygame.K_f:
                     board.flip = not board.flip
                 elif ev.key == pygame.K_p:   # switch the piece set
-                    prefs.pieces = (prefs.pieces + 1) % len(PIECE_STYLES)
-                    big, small = _piece_sets(fonts, PIECE_STYLES[prefs.pieces])
-                    tiny = _tiny_set(small)
+                    cycle_pieces()
                 elif ev.key == pygame.K_t:
                     board.prefs.theme = (board.prefs.theme + 1) % len(THEMES)
                 elif ev.key == pygame.K_LEFT:
@@ -1971,6 +2005,8 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                     sounds.toggle()
                 elif BTN_THEME.collidepoint(ev.pos):
                     board.prefs.theme = (board.prefs.theme + 1) % len(THEMES)
+                elif BTN_PIECES.collidepoint(ev.pos):
+                    cycle_pieces()
                 elif BTN_FLIP.collidepoint(ev.pos):
                     board.flip = not board.flip
                 elif BTN_HINT.collidepoint(ev.pos):
@@ -2041,7 +2077,7 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
             _draw_eval(screen, board, fonts)
         if board.modal_visible():
             _draw_modal(screen, board, fonts)
-        _draw_panel(screen, board, fonts, title, waiting_now, sounds.enabled)
+        _draw_panel(screen, board, fonts, title, waiting_now, sounds.enabled, small)
         if board.help_open:
             _draw_help(screen, fonts)
         pygame.display.flip()
@@ -2050,7 +2086,7 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         hand = board.drag is not None or any(
             r.collidepoint(mouse) for r in ((MODAL_REMATCH, MODAL_NEW, MODAL_CLOSE) if board.modal_visible()
                                             else (BTN_UNDO, BTN_RESIGN, BTN_HINT, BTN_FLIP, BTN_SOUND, BTN_NEW,
-                                                  BTN_THEME))) or any(
+                                                  BTN_THEME, BTN_PIECES))) or any(
             r.collidepoint(mouse) for _, r in _move_cells(board))
         if not hand and waiting_now and board.outcome is None and over_square is not None:
             hand = (any(m.from_sq == over_square for m in board.legal)
