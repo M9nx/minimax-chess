@@ -4,9 +4,15 @@ minimax-chess is licensed under the MIT License (see LICENSE).
 
 ## Current status
 
-No third-party code has been adapted yet. One third-party asset is included: the Chessnut piece set (see Active notices). The project follows the structure of emilioarango/chess-engine (MIT), and the blocks below are prepared so a notice can be activated as soon as code from either MIT project is adapted. When that happens, add a short comment naming the source next to the adapted code, move the matching block from "Prepared notices" into "Active notices", and list the files it covers.
+No third-party code has been adapted yet. Two third-party piece sets are included: the Neo PNG set and the Chessnut SVG set (see Active notices). The project follows the structure of emilioarango/chess-engine (MIT), and the blocks below are prepared so a notice can be activated as soon as code from either MIT project is adapted. When that happens, add a short comment naming the source next to the adapted code, move the matching block from "Prepared notices" into "Active notices", and list the files it covers.
 
 ## Active notices
+
+### Neo PNG piece set (from adityaanilraut/Chess-engine)
+Source: https://github.com/adityaanilraut/Chess-engine/tree/main/Images
+Used in: minimax_chess/ui/pieces/neo/ (wp.png ... bk.png), loaded as the default piece set by minimax_chess/ui/gui.py
+What was used: the twelve 150x150 RGBA chess piece PNG files, scaled in memory when loaded by the GUI.
+Notes: repository README declares the MIT License and credits the piece graphics to chess.com.
 
 ### Chessnut piece set (Apache License 2.0)
 Source: https://github.com/LexLuengas/chessnut-pieces
