@@ -416,3 +416,165 @@ def test_undo_cancels_a_premove() -> None:
     board.premove = (sq("g1"), sq("f3"))
     board.apply(("state", start, None))
     assert board.premove is None
+
+
+# ---- AI vs Stockfish ---------------------------------------------------------------------------------------------
+def test_ai_vs_stockfish_is_the_fourth_mode_card() -> None:
+    assert [label for label, _ in gui.MODE_CARDS] == ["Human vs AI", "AI vs AI", "Human vs Human", "AI vs Stockfish"]
+    assert gui.STOCKFISH_ELOS[0] == 1320 and len(gui.ELO_CARDS) == len(gui.STOCKFISH_ELOS) <= 4
+    assert all(elo >= 1320 for elo in gui.STOCKFISH_ELOS)
+
+
+def test_ai_vs_stockfish_asks_level_elo_and_side(monkeypatch: pytest.MonkeyPatch) -> None:
+    titles = scripted_menu(monkeypatch, [3, 2, 1, 1])   # AI vs Stockfish, Hard, Elo 1500, our AI plays Black
+    choice = gui._menu(None, None, None)  # type: ignore[arg-type]
+    assert choice == (Mode.AI_VS_STOCKFISH, HARD, HARD, BLACK) and choice.elo == 1500  # type: ignore[union-attr]
+    assert titles == ["Choose a mode", "Our AI's level", "Stockfish's strength", "Our AI plays"]
+
+
+def test_back_walks_through_the_stockfish_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    # side -> Back -> Elo -> Back -> level -> Back -> mode, then pick again
+    titles = scripted_menu(monkeypatch, [3, 0, 3, gui.BACK, gui.BACK, gui.BACK, 3, 1, 0, 0])
+    choice = gui._menu(None, None, None)  # type: ignore[arg-type]
+    assert choice == (Mode.AI_VS_STOCKFISH, MEDIUM, MEDIUM, WHITE) and choice.elo == 1320  # type: ignore[union-attr]
+    assert titles == ["Choose a mode", "Our AI's level", "Stockfish's strength", "Our AI plays", "Stockfish's strength",
+                      "Our AI's level", "Choose a mode", "Our AI's level", "Stockfish's strength", "Our AI plays"]
+
+
+def test_menu_choice_compares_like_the_plain_tuple() -> None:
+    choice = gui.MenuChoice(Mode.AI_VS_AI, HARD, EASY, WHITE)
+    assert choice == (Mode.AI_VS_AI, HARD, EASY, WHITE) and choice.elo == 1320 and len(choice) == 4
+
+
+def test_run_gui_hands_the_picked_elo_to_the_game_and_keeps_it_for_a_rematch(monkeypatch: pytest.MonkeyPatch) -> None:
+    menus = iter([gui.MenuChoice(Mode.AI_VS_STOCKFISH, HARD, HARD, WHITE, 1800), None])
+    games: list[tuple[object, ...]] = []
+
+    def fake_menu(screen, clock, fonts):  # type: ignore[no-untyped-def]
+        return next(menus)
+
+    def fake_play(screen, clock, game, mode, level, color, verbose, fonts, sounds, prefs, black_level):  # type: ignore[no-untyped-def]
+        games.append((mode, level, color, prefs.stockfish_elo))
+        prefs.rematch = len(games) == 1
+        return True
+
+    monkeypatch.setattr(gui, "_menu", fake_menu)
+    monkeypatch.setattr(gui, "_play_game", fake_play)
+    gui.run_gui()
+    assert games == [(Mode.AI_VS_STOCKFISH, HARD, WHITE, 1800), (Mode.AI_VS_STOCKFISH, HARD, BLACK, 1800)]
+
+
+def test_the_stockfish_notice_says_what_went_wrong_and_how_to_fix_it() -> None:
+    from minimax_chess.players import stockfish_player as sp
+    title, lines = gui.stockfish_notice(sp.StockfishNotFoundError(f"Stockfish was not found. {sp.INSTALL_HINT}"))
+    assert title == "Stockfish wasn't found"
+    assert lines[0] == "Stockfish was not found."          # the install hint is not repeated
+    assert any("STOCKFISH_PATH" in line for line in lines) and any("apt install" in line for line in lines)
+    assert gui.stockfish_notice(sp.StockfishNotExecutableError("x"))[0] == "Stockfish could not be run"
+    assert gui.stockfish_notice(sp.StockfishCrashedError("x"))[0] == "Stockfish could not be started"
+
+
+def test_the_notice_card_fits_and_answers_enter_and_quit(fonts: gui._Fonts) -> None:
+    pygame.display.init()
+    screen = pygame.display.set_mode((gui.WIDTH, gui.HEIGHT))
+    title, lines = gui.stockfish_notice(gui.StockfishNotFoundError("Stockfish was not found on the PATH."))
+    assert gui.NOTICE.contains(gui.NOTICE_BACK)
+    assert 88 + sum(25 * len(gui._wrap(fonts.small, t, gui.NOTICE.width - 64)) + 10 for t in lines) \
+        < gui.NOTICE_BACK.y - gui.NOTICE.y
+    pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+    assert gui._notice(screen, pygame.time.Clock(), fonts, title, lines) is True
+    pygame.event.post(pygame.event.Event(pygame.QUIT))
+    assert gui._notice(screen, pygame.time.Clock(), fonts, title, lines) is False
+
+
+def test_wrap_keeps_every_word_and_every_line_inside_the_width(fonts: gui._Fonts) -> None:
+    text = "AI vs Stockfish needs Stockfish installed separately, it is not part of this project at all"
+    lines = gui._wrap(fonts.small, text, 200)
+    assert " ".join(lines) == text and len(lines) > 1
+    assert all(fonts.small.size(line)[0] <= 200 for line in lines)
+
+
+def test_a_missing_stockfish_shows_the_notice_instead_of_crashing(fonts: gui._Fonts, tmp_path,  # type: ignore[no-untyped-def]
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    from minimax_chess.core.game import ChessGame
+    pygame.display.init()
+    screen = pygame.display.set_mode((gui.WIDTH, gui.HEIGHT))
+    monkeypatch.setenv("STOCKFISH_PATH", str(tmp_path / "no-stockfish-here"))
+    shown: list[str] = []
+
+    def fake_notice(screen, clock, fonts, title, lines):  # type: ignore[no-untyped-def]
+        shown.append(title)
+        return True
+
+    monkeypatch.setattr(gui, "_notice", fake_notice)
+    assert gui._play_game(screen, pygame.time.Clock(), ChessGame(), Mode.AI_VS_STOCKFISH, EASY, WHITE, False,
+                          fonts, gui.Sounds(), gui._Prefs()) is True
+    assert shown == ["Stockfish wasn't found"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the fake engine launcher is a POSIX shell script")
+def test_closing_the_window_stops_stockfish(fonts: gui._Fonts, tmp_path,  # type: ignore[no-untyped-def]
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    from fake_uci import install
+
+    from minimax_chess.core.game import ChessGame
+    pygame.display.init()
+    screen = pygame.display.set_mode((gui.WIDTH, gui.HEIGHT))
+    monkeypatch.setenv("STOCKFISH_PATH", install(tmp_path))
+    monkeypatch.setenv("FAKE_UCI_MODE", "silent_go")        # Stockfish is mid-search when the window closes
+    started: list[gui.StockfishPlayer] = []
+    real_init = gui.StockfishPlayer.__init__
+
+    def init(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        real_init(self, *args, **kwargs)
+        started.append(self)
+
+    monkeypatch.setattr(gui.StockfishPlayer, "__init__", init)
+    real_flip = pygame.display.flip
+    frames = [0]
+
+    def flip() -> None:   # let the game run a few frames (Stockfish moves first), then close the window
+        real_flip()
+        frames[0] += 1
+        if frames[0] == 20:
+            pygame.event.post(pygame.event.Event(pygame.QUIT))
+
+    monkeypatch.setattr(pygame.display, "flip", flip)
+    prefs = gui._Prefs(stockfish_elo=1000)
+    assert gui._play_game(screen, pygame.time.Clock(), ChessGame(), Mode.AI_VS_STOCKFISH, EASY, BLACK, False,
+                          fonts, gui.Sounds(), prefs) is False
+    assert len(started) == 1 and started[0].closed and started[0].proc.returncode is not None
+    assert started[0].elo == 1320
+
+
+def test_stockfish_names_titles_and_results() -> None:
+    from minimax_chess.core.types import Outcome
+    stockfish = object.__new__(gui.StockfishPlayer)
+    stockfish.elo = 1500
+    ai = AIPlayer(HARD, "AI")
+    assert gui._player_names(ai, stockfish, Mode.AI_VS_STOCKFISH) == ("AI · Hard", "Stockfish · 1500")
+    assert gui._game_title(stockfish, ai, Mode.AI_VS_STOCKFISH) == "White: Stockfish 1500  vs  Black: AI Hard"
+    board = new_board()
+    board.stockfish = BLACK
+    assert board.thinker() == "AI"
+    play(board, "e2e4", None)
+    assert board.thinker() == "Stockfish"
+    board.apply(("outcome", Outcome(WHITE, "checkmate")))
+    assert board.result_text() == ("Our AI won", "by checkmate")
+    board.outcome = Outcome(BLACK, "checkmate")
+    assert board.result_text()[0] == "Stockfish won"
+
+
+def test_a_stockfish_failure_stops_the_thinking_and_is_shown(fonts: gui._Fonts) -> None:
+    pygame.display.init()
+    board = new_board()
+    board.stockfish = WHITE
+    assert board.thinking(waiting=False)
+    board.apply(("failed", "Stockfish 16 exited before 'bestmove' (exit code 1)."))
+    assert board.failure.startswith("Stockfish 16 exited") and not board.thinking(waiting=False)
+    gui._draw_panel(pygame.Surface((gui.WIDTH, gui.HEIGHT)), board, fonts, "t", False, True)
+
+
+def test_the_new_menu_cards_are_not_cut_off(fonts: gui._Fonts) -> None:
+    for label, note in gui.MODE_CARDS + gui.ELO_CARDS + gui.SIDE_CARDS:
+        assert fonts.small.size(note)[0] <= 500 - 96, note     # _choose cards are 500 wide, 96 px go to the badge

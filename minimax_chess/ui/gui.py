@@ -4,6 +4,7 @@
 # (for example "e2e4") through the HumanPlayer's input_fn. The GUI only highlights what game.actions returns.
 # Pieces are the Chessnut SVG set (Apache-2.0, by Alexis Luengas, in ui/pieces/chessnut with its licence), with
 # Unicode glyphs from a system font as the fallback (P switches). Every sound is synthesised here from sine waves.
+# AI vs Stockfish runs an external Stockfish through players/stockfish_player.py; this file only owns its lifetime.
 from __future__ import annotations
 
 import argparse
@@ -26,7 +27,7 @@ import pygame
 from minimax_chess.ai.levels import EASY, HARD, MEDIUM, Level
 from minimax_chess.ai.search import MATE, SearchResult, alphabeta_search
 from minimax_chess.ai.tt import TranspositionTable
-from minimax_chess.app.session import GameSession, Mode, make_players
+from minimax_chess.app.session import GameSession, Mode, make_players, make_stockfish_players
 from minimax_chess.core.game import ChessGame
 from minimax_chess.core.types import (
     BLACK,
@@ -42,6 +43,16 @@ from minimax_chess.core.types import (
     State,
 )
 from minimax_chess.players.ai_player import AIPlayer
+from minimax_chess.players.stockfish_player import (
+    DEFAULT_ELO,
+    ENV_VAR,
+    INSTALL_HINT,
+    MIN_ELO,
+    StockfishError,
+    StockfishNotExecutableError,
+    StockfishNotFoundError,
+    StockfishPlayer,
+)
 
 Rgb = tuple[int, int, int]
 
@@ -509,7 +520,7 @@ def _menu_base(fonts: _Fonts, title: str, rects: list[pygame.Rect], options: lis
         _text(base, fonts.label, str(n), DIM, badge.center, center=True)
         _text(base, fonts.bold, label, TEXT, (r.x + 32, r.y + 15))
         _text(base, fonts.small, note, DIM, (r.x + 32, r.y + 48), width=r.width - 96)
-    _text(base, fonts.caption, "↑ ↓  choose    ·    Enter or 1-3  pick    ·    Backspace  back    ·    F11  full screen"
+    _text(base, fonts.caption, "↑ ↓  choose    ·    Enter or 1-4  pick    ·    Backspace  back    ·    F11  full screen"
           "    ·    Esc  quit", MUTED, (cx, HEIGHT - 34), center=True)
     return base
 
@@ -564,23 +575,46 @@ LEVEL_CARDS: Final[list[tuple[str, str]]] = [
     ("Easy", "Depth up to 2"),
     ("Medium", "Depth up to 3, up to 1 s"),
     ("Hard", "Depth up to 5, up to 2 s")]
+MODE_CARDS: Final[list[tuple[str, str]]] = [
+    ("Human vs AI", "You play against the computer"),
+    ("AI vs AI", "Watch two computer players"),
+    ("Human vs Human", "Two players on one screen"),
+    ("AI vs Stockfish", "Watch our AI play Stockfish live")]
+STOCKFISH_ELOS: Final[tuple[int, ...]] = (MIN_ELO, 1500, 1800, 2200)
+ELO_CARDS: Final[list[tuple[str, str]]] = [
+    (f"Elo {MIN_ELO}", "Weakest setting, used for the report's rating"),
+    ("Elo 1500", "Club player"),
+    ("Elo 1800", "Strong club player"),
+    ("Elo 2200", "Expert")]
+SIDE_CARDS: Final[list[tuple[str, str]]] = [("White", "Our AI moves first"), ("Black", "Stockfish moves first")]
 
 
-def _menu(screen: pygame.Surface, clock: pygame.time.Clock,
-          fonts: _Fonts) -> tuple[Mode, Level, Level, Color] | None:
-    """Ask for the mode, the level(s) and the colour (only the pages that apply); None if the window was closed.
+class MenuChoice(tuple[Mode, Level, Level, Color]):
+    """(mode, White's level, Black's level, colour) as a plain 4-tuple, plus the Stockfish Elo as .elo."""
 
-    Returns (mode, White's level, Black's level, the human's colour). In Human vs AI both levels are the AI's level.
+    elo: int
+
+    def __new__(cls, mode: Mode, white_level: Level, black_level: Level, color: Color,
+                elo: int = DEFAULT_ELO) -> MenuChoice:
+        """Make the 4-tuple and attach elo (only AI vs Stockfish uses it)."""
+        choice = super().__new__(cls, (mode, white_level, black_level, color))
+        choice.elo = elo
+        return choice
+
+
+def _menu(screen: pygame.Surface, clock: pygame.time.Clock, fonts: _Fonts) -> MenuChoice | None:
+    """Ask for the mode, the level(s), the Stockfish Elo and the colour (only the pages that apply).
+
+    Returns (mode, White's level, Black's level, colour) with .elo, or None if the window was closed. In Human vs AI
+    both levels are the AI's level and the colour is the human's; in AI vs Stockfish both levels are our AI's level
+    and the colour is the side our AI plays.
     """
-    mode, white_level, black_level, color = Mode.HUMAN_VS_AI, EASY, EASY, WHITE
+    mode, white_level, black_level, color, elo = Mode.HUMAN_VS_AI, EASY, EASY, WHITE, DEFAULT_ELO
     levels = (EASY, MEDIUM, HARD)
     page = "mode"
     while True:
         if page == "mode":
-            i = _choose(screen, clock, fonts, "Choose a mode", [
-                ("Human vs AI", "You play against the computer"),
-                ("AI vs AI", "Watch two computer players"),
-                ("Human vs Human", "Two players on one screen")], back=False)
+            i = _choose(screen, clock, fonts, "Choose a mode", MODE_CARDS, back=False)
             if i is None:
                 return None
             mode = Mode(i + 1)
@@ -589,6 +623,8 @@ def _menu(screen: pygame.Surface, clock: pygame.time.Clock,
             title = "Choose a level"
             if mode is Mode.AI_VS_AI:
                 title = "White's level" if page == "level" else "Black's level"
+            elif mode is Mode.AI_VS_STOCKFISH:
+                title = "Our AI's level"
             i = _choose(screen, clock, fonts, title, LEVEL_CARDS, back=True)
             if i is None:
                 return None
@@ -597,10 +633,28 @@ def _menu(screen: pygame.Surface, clock: pygame.time.Clock,
                 continue
             if page == "level":
                 white_level = black_level = levels[i]
-                page = "black" if mode is Mode.AI_VS_AI else ("color" if mode is Mode.HUMAN_VS_AI else "done")
+                page = {Mode.AI_VS_AI: "black", Mode.HUMAN_VS_AI: "color", Mode.AI_VS_STOCKFISH: "elo"}.get(mode, "done")
             else:
                 black_level = levels[i]
                 page = "done"
+        elif page == "elo":
+            i = _choose(screen, clock, fonts, "Stockfish's strength", ELO_CARDS, back=True)
+            if i is None:
+                return None
+            if i == BACK:
+                page = "level"
+                continue
+            elo = STOCKFISH_ELOS[i]
+            page = "side"
+        elif page == "side":
+            i = _choose(screen, clock, fonts, "Our AI plays", SIDE_CARDS, back=True)
+            if i is None:
+                return None
+            if i == BACK:
+                page = "elo"
+                continue
+            color = WHITE if i == 0 else BLACK
+            page = "done"
         elif page == "color":
             i = _choose(screen, clock, fonts, "Play as", [
                 ("White", "You move first"), ("Black", "The computer moves first")], back=True)
@@ -612,7 +666,79 @@ def _menu(screen: pygame.Surface, clock: pygame.time.Clock,
             color = WHITE if i == 0 else BLACK
             page = "done"
         else:
-            return mode, white_level, black_level, color
+            return MenuChoice(mode, white_level, black_level, color, elo)
+
+
+def _wrap(font: pygame.font.Font, text: str, width: int) -> list[str]:
+    """Return text broken into lines at spaces so that each line fits width pixels."""
+    lines: list[str] = []
+    line = ""
+    for word in text.split():
+        trial = f"{line} {word}".strip()
+        if line and font.size(trial)[0] > width:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    return lines + ([line] if line else [])
+
+
+NOTICE: Final[pygame.Rect] = pygame.Rect(WIDTH // 2 - 330, 262, 660, 440)
+NOTICE_BACK: Final[pygame.Rect] = pygame.Rect(NOTICE.centerx - 120, NOTICE.bottom - 78, 240, 52)
+
+
+def _notice(screen: pygame.Surface, clock: pygame.time.Clock, fonts: _Fonts, title: str, lines: list[str]) -> bool:
+    """Show a card with a red top edge, a title, wrapped lines and a Back to menu button.
+
+    Returns True for Back to menu (click, Enter, Space or Backspace), False if the window was closed (or Esc).
+    """
+    base = _backdrop().copy()
+    cx = WIDTH // 2
+    pygame.draw.circle(base, (130, 38, 36), (cx, 108), 44)
+    pygame.draw.circle(base, RED, (cx, 105), 44)
+    _text(base, fonts.display, "!", TEXT, (cx, 104), center=True)
+    _text(base, fonts.display, "Chess AI", TEXT, (cx, 196), center=True)
+    _card(base, NOTICE, 16)
+    pygame.draw.rect(base, RED, (NOTICE.x, NOTICE.y, NOTICE.width, 10), border_top_left_radius=16,
+                     border_top_right_radius=16)
+    _text(base, fonts.head, title, TEXT, (cx, NOTICE.y + 48), center=True)
+    y = NOTICE.y + 88
+    for k, paragraph in enumerate(lines):
+        for line in _wrap(fonts.small, paragraph, NOTICE.width - 64):
+            _text(base, fonts.small, line, DIM if k else TEXT, (NOTICE.x + 32, y))
+            y += 25
+        y += 10
+    _text(base, fonts.caption, "Enter  back to the menu    ·    Esc  quit", MUTED, (cx, HEIGHT - 34), center=True)
+    while True:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE):
+                return False
+            if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE,
+                                                        pygame.K_BACKSPACE):
+                return True
+            if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1 and NOTICE_BACK.collidepoint(ev.pos):
+                return True
+        screen.blit(base, (0, 0))
+        _button(screen, fonts.bold, NOTICE_BACK, "Back to menu", primary=True)
+        pygame.display.flip()
+        _set_cursor(NOTICE_BACK.collidepoint(pygame.mouse.get_pos()))
+        clock.tick(FPS)
+
+
+def stockfish_notice(err: StockfishError) -> tuple[str, list[str]]:
+    """Return the title and the lines of the card shown when Stockfish cannot be used."""
+    if isinstance(err, StockfishNotExecutableError):
+        title = "Stockfish could not be run"
+    elif isinstance(err, StockfishNotFoundError):
+        title = "Stockfish wasn't found"
+    else:
+        title = "Stockfish could not be started"
+    return title, [str(err).replace(INSTALL_HINT, "").strip(),
+                   "AI vs Stockfish needs Stockfish installed separately (it is not part of this project). "
+                   "Install it, for example: apt install stockfish, brew install stockfish, or download it from "
+                   "stockfishchess.org.",
+                   f"If it is installed but not on the PATH, set {ENV_VAR} to the executable before starting, "
+                   f"for example: {ENV_VAR}=/usr/games/stockfish python main.py --gui"]
 
 
 # ---- notation -------------------------------------------------------------------------------------------------
@@ -731,6 +857,7 @@ class _Prefs:
     theme: int = 0          # index into THEMES
     rematch: bool = False   # set when the game ended with Rematch: the next game skips the menu
     pieces: int = 0         # index into PIECE_STYLES
+    stockfish_elo: int = DEFAULT_ELO   # the last Elo picked for AI vs Stockfish (a rematch keeps it)
 
 
 def rematch_choice(choice: tuple[Mode, Level, Level, Color]) -> tuple[Mode, Level, Level, Color]:
@@ -840,6 +967,8 @@ class _Board:
     flash: tuple[int, float] | None = None      # (square, start time) of the red flash after an illegal try
     pre_selected: int | None = None             # the piece picked up for a premove while the AI thinks
     premove: tuple[int, int] | None = None      # (from, to) to play as soon as it is the human's turn, if legal
+    stockfish: Color | None = None              # the side Stockfish plays in AI vs Stockfish, else None
+    failure: str = ""                           # why an external engine stopped mid-game (the game cannot go on)
 
     def targets(self) -> list[Move]:
         """Return the legal moves of the selected piece."""
@@ -872,6 +1001,10 @@ class _Board:
         elif kind == "outcome":
             self.outcome, self.outcome_t, self.modal_open = event[1], time.monotonic(), True
             self.sounds = [end_sound(event[1], self.human)]  # replaces the move sound of the last move
+        elif kind == "failed":   # the worker thread lost Stockfish; the board stays for review
+            self.failure = event[1]
+            self.message = "New game goes back to the menu"
+            self.sounds.append("illegal")
 
     def _new_state(self, new: State, move: Move | None) -> None:
         """Record a new position: a move was played, or the session went back (undo)."""
@@ -1027,7 +1160,12 @@ class _Board:
 
     def thinking(self, waiting: bool) -> bool:
         """Return True while the engine is choosing a move."""
-        return not waiting and self.outcome is None and not (self.pace is not None and self.pace.blocked)
+        return not waiting and self.outcome is None and not self.failure and \
+            not (self.pace is not None and self.pace.blocked)
+
+    def thinker(self) -> str:
+        """Return who is choosing the move now: "Stockfish" on Stockfish's turn, else "AI"."""
+        return "Stockfish" if self.stockfish is not None and self.state.turn is self.stockfish else "AI"
 
     def modal_visible(self) -> bool:
         """Return True once the game-over card should show (a short pause lets the last move finish sliding)."""
@@ -1045,6 +1183,8 @@ class _Board:
         reason = {"checkmate": "by checkmate", "resign": "by resignation"}.get(o.reason, o.reason)
         if self.human is not None:
             return ("You won" if o.winner == self.human else "You lost"), reason
+        if self.stockfish is not None:
+            return ("Stockfish won" if o.winner == self.stockfish else "Our AI won"), reason
         return f"{'White' if o.winner is WHITE else 'Black'} won", reason
 
 
@@ -1215,7 +1355,7 @@ HELP_ROWS: Final[tuple[tuple[str, str], ...]] = (
     ("Left / Right, wheel", "step through the moves"),
     ("Home / End", "first position / back to the game"),
     ("U  /  R  /  I", "undo  /  resign (press twice)  /  hint"),
-    ("Space  /  D  /  S", "AI vs AI: pause  /  delay  /  one step"),
+    ("Space  /  D  /  S", "AI games: pause  /  delay  /  one step"),
     ("F  /  T  /  P  /  M", "flip  /  board  /  pieces  /  sound"),
     ("Enter  /  N", "after the game: rematch  /  new game"),
     ("F11  /  Esc", "full screen  /  quit"),
@@ -1444,6 +1584,8 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
     check = b.outcome is None and b.view is None and b.game.in_check(b.state)
     if b.view is not None:
         status, colour, stripe = f"Reviewing {b.view} / {len(b.moves)}", AMBER, AMBER
+    elif b.failure and b.outcome is None:
+        status, colour, stripe = "Stockfish stopped", RED, RED
     elif b.pace is not None and b.pace.paused and b.outcome is None:
         status, colour, stripe = "Paused", AMBER, AMBER
     elif b.outcome is not None:
@@ -1454,7 +1596,7 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
         side = "White" if b.state.turn is WHITE else "Black"
         status, colour, stripe = f"{side} to move" + ("  ·  check" if check else ""), TEXT, RED if check else GREEN
     else:
-        status, colour, stripe = "AI is thinking" + "." * (int(time.monotonic() * 2) % 4), TEXT, BLUE
+        status, colour, stripe = f"{b.thinker()} is thinking" + "." * (int(time.monotonic() * 2) % 4), TEXT, BLUE
     pygame.draw.rect(screen, stripe, (STATUS_RECT.x + 12, STATUS_RECT.y + 16, 5, STATUS_RECT.height - 32),
                      border_radius=2)
     tx = STATUS_RECT.x + 32
@@ -1463,8 +1605,13 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
     if b.view is not None:   # while reviewing, describe the move on show rather than the live game
         detail = f"{'White' if b.view % 2 == 1 else 'Black'} played {b.moves[b.view - 1]}" if b.view > 0 else \
             "The starting position"
-    _text(screen, fonts.small, detail, DIM, (tx, STATUS_RECT.y + 52), width=PANEL_W - 48)
-    _text(screen, fonts.caption, b.stats if b.view is None else "", MUTED, (tx, STATUS_RECT.y + 76), width=PANEL_W - 48)
+    if b.failure and b.outcome is None and b.view is None:   # the reason takes the detail and the stats lines
+        for k, line in enumerate(_wrap(fonts.small, b.failure, PANEL_W - 48)[:2]):
+            _text(screen, fonts.small, line, DIM, (tx, STATUS_RECT.y + 52 + 22 * k), width=PANEL_W - 48)
+    else:
+        _text(screen, fonts.small, detail, DIM, (tx, STATUS_RECT.y + 52), width=PANEL_W - 48)
+        _text(screen, fonts.caption, b.stats if b.view is None else "", MUTED, (tx, STATUS_RECT.y + 76),
+              width=PANEL_W - 48)
     if b.view is not None:
         _text(screen, fonts.caption, "End: back to the game", MUTED, (tx, STATUS_RECT.y + 96))
     elif b.message:
@@ -1526,10 +1673,12 @@ def _tooltip(screen: pygame.Surface, fonts: _Fonts, rect: pygame.Rect, text: str
 
 # ---- the game window --------------------------------------------------------------------------------------------
 def _player_names(white: object, black: object, mode: Mode) -> tuple[str, str]:
-    """Return the names shown in the player bars: "AI · Hard" for an AI player, "You" or the colour for a human."""
+    """Return the names shown in the player bars: "AI · Hard", "Stockfish · 1320", "You" or the colour for a human."""
     def name(p: object, fallback: str) -> str:
         if isinstance(p, AIPlayer):
             return f"AI · {p.level.name}"
+        if isinstance(p, StockfishPlayer):
+            return f"Stockfish · {p.elo}"
         return "You" if mode is Mode.HUMAN_VS_AI else fallback
     return name(white, "White"), name(black, "Black")
 
@@ -1537,6 +1686,8 @@ def _player_names(white: object, black: object, mode: Mode) -> tuple[str, str]:
 def _game_title(white: object, black: object, mode: Mode) -> str:
     """Return the heading of the side panel, for example "White: AI Hard  vs  Black: AI Easy"."""
     def who(p: object, colour: str) -> str:
+        if isinstance(p, StockfishPlayer):
+            return f"{colour}: Stockfish {p.elo}"
         return f"{colour}: AI {p.level.name}" if isinstance(p, AIPlayer) else f"{colour}: Human"
     if mode is Mode.HUMAN_VS_AI:
         ai = white if isinstance(white, AIPlayer) else black
@@ -1640,24 +1791,47 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
             waiting.clear()
             inbox.put(text)
 
+    engines: list[StockfishPlayer] = []   # external processes this game owns; closed whenever the game ends or is left
+
+    def close_engines() -> None:
+        for engine in engines:
+            engine.close()
+
     def leave() -> None:
-        """Stop the worker thread: unblock a waiting human, and make the next view call end the session."""
+        """Stop the worker thread: unblock a waiting human, make the next view call end the session, stop Stockfish."""
         abandoned.set()
         send("quit")
+        close_engines()
 
-    pace = _Pace() if mode is Mode.AI_VS_AI else None
+    pace = _Pace() if mode in (Mode.AI_VS_AI, Mode.AI_VS_STOCKFISH) else None
     view = GuiView(events, abandoned, pace)
-    if mode is Mode.AI_VS_AI:  # two separate AI players, each with its own level and its own transposition table
+    if mode is Mode.AI_VS_STOCKFISH:   # our AI plays color; starting Stockfish takes a moment, so say so
+        screen.blit(_backdrop(), (0, 0))
+        _text(screen, fonts.head, "Starting Stockfish...", TEXT, (WIDTH // 2, HEIGHT // 2), center=True)
+        pygame.display.flip()
+        try:
+            white, black = make_stockfish_players(level, color, prefs.stockfish_elo)
+        except StockfishError as err:
+            return _notice(screen, clock, fonts, *stockfish_notice(err))
+        engines += [p for p in (white, black) if isinstance(p, StockfishPlayer)]
+    elif mode is Mode.AI_VS_AI:  # two separate AI players, each with its own level and its own transposition table
         white, black = AIPlayer(level, "AI (White)"), AIPlayer(black_level or level, "AI (Black)")
     else:
         white, black = make_players(mode, level, color, input_fn, view.show_message)
     session = GameSession(game, white, black, view)
     names = _player_names(white, black, mode)
     human = color if mode is Mode.HUMAN_VS_AI else None
-    board = _Board(game, human is BLACK, verbose, names, human, level.time_cap, session.state,
-                   prefs=prefs, pace=pace)
-    board.caps = {WHITE: white.level.time_cap if isinstance(white, AIPlayer) else 0.0,
-                  BLACK: black.level.time_cap if isinstance(black, AIPlayer) else 0.0}
+    flip = color is BLACK and mode in (Mode.HUMAN_VS_AI, Mode.AI_VS_STOCKFISH)   # the human, or our AI, at the bottom
+    board = _Board(game, flip, verbose, names, human, level.time_cap, session.state, prefs=prefs, pace=pace)
+    if mode is Mode.AI_VS_STOCKFISH:
+        board.stockfish = color.other()
+
+    def cap(p: object) -> float:
+        if isinstance(p, StockfishPlayer):
+            return p.movetime_ms / 1000
+        return p.level.time_cap if isinstance(p, AIPlayer) else 0.0
+
+    board.caps = {WHITE: cap(white), BLACK: cap(black)}
     board.apply(("state", session.state, None))
     board.sounds = ["start"]
     title = _game_title(white, black, mode)
@@ -1667,6 +1841,11 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
             session.run()
         except _Stop:
             pass
+        except StockfishError as err:   # Stockfish died or misbehaved mid-game: tell the window instead of crashing
+            if not abandoned.is_set():
+                events.put(("failed", str(err)))
+        finally:
+            close_engines()   # the game is over, quit or left: no Stockfish process outlives it
 
     threading.Thread(target=worker, daemon=True).start()
 
@@ -1900,6 +2079,8 @@ def run_gui(verbose: bool = False) -> None:
             else:
                 prefs.rematch = False
                 choice = _menu(screen, clock, fonts)
+                if isinstance(choice, MenuChoice) and choice[0] is Mode.AI_VS_STOCKFISH:
+                    prefs.stockfish_elo = choice.elo
             if choice is None:
                 break
             mode, level, black_level, color = choice
