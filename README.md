@@ -6,6 +6,14 @@ The computer works only through the course game interface (initial state, action
 
 ## Run it
 
+Quick setup on Linux, macOS, or Windows (creates `.venv/`, installs `pygame` for `--gui`, and downloads Stockfish 19 into `.venv/` for AI vs Stockfish; add `--dev` for test tools, `--no-stockfish` to skip Stockfish, or `--run` to launch right away):
+
+    ./setup                            Linux / macOS
+    setup.bat                          Windows (CMD / PowerShell)
+    python setup                       any OS
+
+Or manually:
+
     python -m venv .venv
     source .venv/bin/activate          (Windows: .venv\Scripts\activate)
     pip install -r requirements.txt
@@ -20,7 +28,7 @@ The game itself needs no packages. For the pygame window install pygame once, th
 
 Moves are typed as squares, for example `e2e4`, or `e7e8q` to promote to a queen. Other commands: `moves` (list the legal moves), `undo`, `resign`, `quit`.
 
-In the window: click a piece then a square, or drag it; `U` undo, `R` resign (press twice), `F` flip the board, `T` change the board theme, `M` mute, `F11` full screen, `←` `→` `Home` `End` review the moves, `Esc` quit. The window ignores `--ascii`.
+In the window: click a piece then a square, or drag it (and premove while the AI thinks); `U` undo, `R` resign (press twice), `I` hint, `F` flip the board, `T` change the board theme, `P` switch piece style (Neo / Chessnut / Glyphs), `C` / `Shift+C` copy FEN / PGN, `M` mute, `H` controls, `F11` full screen, `←` `→` `Home` `End` or the move-list playback bar review the moves, `Esc` quit. The window ignores `--ascii`.
 
 ## Game modes and levels
 

@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+# Cross-platform setup script for minimax-chess (Linux, macOS, Windows).
+# Usage:
+#   Linux / macOS: ./setup [--dev] [--no-gui] [--no-stockfish] [--recreate] [--run]
+#   Windows:       setup.bat [--dev] [--no-gui] [--no-stockfish] [--recreate] [--run]
+#   Any OS:        python setup [--dev] [--no-gui] [--no-stockfish] [--recreate] [--run]
+from __future__ import annotations
+
+import argparse
+import os
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT: Path = Path(__file__).resolve().parent
+VENV_DIR: Path = ROOT / ".venv"
+IS_WINDOWS: bool = platform.system() == "Windows"
+STOCKFISH_TAG: str = "sf_19"
+STOCKFISH_BASE: str = f"https://github.com/official-stockfish/Stockfish/releases/download/{STOCKFISH_TAG}"
+
+
+def _venv_python(venv_dir: Path = VENV_DIR) -> Path:
+    """Return the path to the Python interpreter inside the virtual environment."""
+    if IS_WINDOWS:
+        return venv_dir / "Scripts" / "python.exe"
+    return venv_dir / "bin" / "python"
+
+
+def _venv_stockfish(venv_dir: Path = VENV_DIR) -> Path:
+    """Return the path where setup places the local Stockfish binary inside .venv."""
+    if IS_WINDOWS:
+        return venv_dir / "Scripts" / "stockfish.exe"
+    return venv_dir / "bin" / "stockfish"
+
+
+def _run(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Print and run a subprocess command."""
+    print(f"  $ {' '.join(cmd)}", flush=True)
+    return subprocess.run(cmd, cwd=ROOT, env=env, check=check, text=True)
+
+
+def _pick_python() -> str:
+    """Choose a Python 3.11+ interpreter, preferring 3.11-3.13 for prebuilt pygame wheels."""
+    if (3, 11) <= sys.version_info[:2] <= (3, 13):
+        return sys.executable
+    candidates = ("python3.12", "python3.13", "python3.11") if not IS_WINDOWS else ("py",)
+    for name in candidates:
+        found = shutil.which(name)
+        if not found:
+            continue
+        if name == "py":
+            for ver in ("-3.12", "-3.13", "-3.11"):
+                probe = subprocess.run([found, ver, "-c", "import sys; print(sys.executable)"],
+                                       capture_output=True, text=True)
+                if probe.returncode == 0 and probe.stdout.strip():
+                    return probe.stdout.strip()
+        else:
+            return found
+    if sys.version_info >= (3, 11):
+        return sys.executable
+    raise SystemExit(f"Python 3.11+ is required (found {sys.version.split()[0]}).")
+
+
+def _create_venv(uv: str | None, recreate: bool) -> Path:
+    """Create .venv (using uv when available, otherwise stdlib venv) and return its python path."""
+    py = _venv_python()
+    if recreate and VENV_DIR.exists():
+        print(f"Removing existing {VENV_DIR.name}/ ...", flush=True)
+        shutil.rmtree(VENV_DIR)
+    if py.exists():
+        print(f"Using existing virtual environment at {VENV_DIR}", flush=True)
+        return py
+    print(f"Creating virtual environment at {VENV_DIR} ...", flush=True)
+    if uv is not None:
+        cmd = [uv, "venv", str(VENV_DIR)]
+        if not ((3, 11) <= sys.version_info[:2] <= (3, 13)):
+            cmd += ["--python", "3.12"]
+        _run(cmd)
+    else:
+        base_python = _pick_python()
+        _run([base_python, "-m", "venv", str(VENV_DIR)])
+    if not py.exists():
+        raise SystemExit(f"Virtual environment created, but interpreter was not found at {py}.")
+    return py
+
+
+def _pip_install(py: Path, uv: str | None, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Install packages into the virtual environment via uv pip or python -m pip."""
+    if uv is not None:
+        return _run([uv, "pip", "install", "--python", str(py), *args], check=check)
+    return _run([str(py), "-m", "pip", "install", *args], check=check)
+
+
+def _has_requirements(path: Path) -> bool:
+    """Return True if path exists and contains at least one non-comment dependency line."""
+    if not path.exists():
+        return False
+    return any(line.strip() and not line.strip().startswith("#") for line in path.read_text(encoding="utf-8").splitlines())
+
+
+def _install_dependencies(py: Path, uv: str | None, *, gui: bool, dev: bool) -> None:
+    """Install runtime requirements, optional pygame GUI support, and optional dev tools."""
+    if uv is None:
+        _run([str(py), "-m", "pip", "install", "--upgrade", "pip"], check=False)
+    req = ROOT / "requirements.txt"
+    if _has_requirements(req):
+        print("Installing runtime requirements ...", flush=True)
+        _pip_install(py, uv, ["-r", str(req)])
+    if gui:
+        print("Installing pygame for the GUI ...", flush=True)
+        res = _pip_install(py, uv, ["pygame"], check=False)
+        if res.returncode != 0:
+            print("pygame wheel unavailable; trying pygame-ce ...", flush=True)
+            _pip_install(py, uv, ["pygame-ce"])
+    if dev:
+        req_dev = ROOT / "requirements-dev.txt"
+        if _has_requirements(req_dev):
+            print("Installing development dependencies ...", flush=True)
+            _pip_install(py, uv, ["-r", str(req_dev)])
+
+
+def _stockfish_asset() -> str:
+    """Return the official Stockfish universal archive filename for the current OS and CPU architecture."""
+    system = platform.system()
+    machine = platform.machine().lower()
+    is_arm = machine in ("arm64", "aarch64")
+    if system == "Windows":
+        return "stockfish-windows-arm64-universal.zip" if is_arm else "stockfish-windows-x86-64-universal.zip"
+    if system == "Darwin":
+        return "stockfish-macos-universal.tar.gz"
+    if system == "Linux":
+        if is_arm:
+            return "stockfish-linux-arm64-universal.tar.gz"
+        if machine == "riscv64":
+            return "stockfish-linux-riscv64-universal.tar.gz"
+        return "stockfish-linux-x86-64-universal.tar.gz"
+    raise SystemExit(f"Automatic Stockfish download is not supported on {system} ({machine}).")
+
+
+def _is_native_binary(path: Path) -> bool:
+    """Return True if path begins with the executable magic bytes for the current OS."""
+    if not path.is_file():
+        return False
+    try:
+        header = path.read_bytes()[:4]
+    except OSError:
+        return False
+    system = platform.system()
+    if system == "Windows":
+        return path.suffix.lower() == ".exe" and header[:2] == b"MZ"
+    if system == "Linux":
+        return header == b"\x7fELF"
+    if system == "Darwin":
+        return header in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
+    return os.access(path, os.X_OK)
+
+
+def _find_extracted_binary(folder: Path) -> Path:
+    """Find the Stockfish executable inside an extracted release archive."""
+    candidates = [p for p in folder.rglob("*") if "stockfish" in p.name.lower() and _is_native_binary(p)]
+    if not candidates:
+        candidates = [p for p in folder.rglob("*") if _is_native_binary(p)]
+    if not candidates:
+        raise SystemExit("Downloaded Stockfish archive did not contain a runnable binary for this platform.")
+    return max(candidates, key=lambda p: p.stat().st_size)
+
+
+def _install_stockfish(recreate: bool) -> Path:
+    """Ensure a runnable Stockfish binary is installed inside .venv/ (downloaded from official GitHub releases)."""
+    target = _venv_stockfish()
+    if target.exists() and not recreate and os.access(target, os.X_OK):
+        print(f"Using existing Stockfish at {target}", flush=True)
+        return target
+    existing = shutil.which("stockfish")
+    if existing and not recreate:
+        print(f"Found system Stockfish at {existing}; copying into {target} ...", flush=True)
+        shutil.copy2(existing, target)
+        if not IS_WINDOWS:
+            target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        return target
+
+    asset = _stockfish_asset()
+    url = f"{STOCKFISH_BASE}/{asset}"
+    print(f"Downloading Stockfish ({STOCKFISH_TAG}: {asset}) ...", flush=True)
+    with tempfile.TemporaryDirectory(prefix="stockfish-") as tmp:
+        tmp_dir = Path(tmp)
+        archive = tmp_dir / asset
+        req = urllib.request.Request(url, headers={"User-Agent": "minimax-chess-setup"})
+        with urllib.request.urlopen(req, timeout=120) as resp, archive.open("wb") as out:
+            shutil.copyfileobj(resp, out)
+        extract_dir = tmp_dir / "extracted"
+        extract_dir.mkdir()
+        if asset.endswith(".zip"):
+            with zipfile.ZipFile(archive) as zf:
+                zf.extractall(extract_dir)
+        else:
+            with tarfile.open(archive, "r:*") as tf:
+                tf.extractall(extract_dir)
+        binary = _find_extracted_binary(extract_dir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(binary, target)
+    if not IS_WINDOWS:
+        target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    print(f"Installed Stockfish to {target}", flush=True)
+    return target
+
+
+def _verify(py: Path, *, gui: bool, stockfish: bool) -> None:
+    """Run a quick headless import and UCI handshake check against the configured virtual environment."""
+    print("Verifying installation ...", flush=True)
+    env = os.environ.copy()
+    env["SDL_VIDEODRIVER"] = "dummy"
+    env["SDL_AUDIODRIVER"] = "dummy"
+    checks = [
+        "from minimax_chess.core.game import ChessGame",
+        "g = ChessGame()",
+        "assert len(g.actions(g.initial_state())) == 20",
+        "parts = []",
+    ]
+    if gui:
+        checks += [
+            "import pygame",
+            "from minimax_chess.ui import gui",
+            "parts.append(f'pygame {pygame.__version__}')",
+        ]
+    if stockfish:
+        checks += [
+            "from minimax_chess.players.stockfish_player import StockfishPlayer",
+            "sf = StockfishPlayer(elo=1320)",
+            "name = sf.engine_name",
+            "sf.close()",
+            "parts.append(name)",
+        ]
+    checks.append("print('OK (' + ', '.join(parts) + ')' if parts else 'OK (CLI only)')")
+    _run([str(py), "-c", "; ".join(checks)], env=env)
+
+
+def _print_next_steps(py: Path, *, gui: bool, dev: bool) -> None:
+    """Print OS-appropriate activation and run commands."""
+    rel_py = py.relative_to(ROOT)
+    print("\nSetup complete!", flush=True)
+    if IS_WINDOWS:
+        print("  Activate (PowerShell):  .venv\\Scripts\\Activate.ps1")
+        print("  Activate (CMD):         .venv\\Scripts\\activate.bat")
+    else:
+        print("  Activate:               source .venv/bin/activate")
+    if gui:
+        print(f"  Play (GUI):             {rel_py} main.py --gui")
+    print(f"  Play (CLI):             {rel_py} main.py")
+    if dev:
+        print(f"  Run tests:              {rel_py} -m pytest")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Set up the local virtual environment, dependencies, and Stockfish on Linux, macOS, or Windows."""
+    parser = argparse.ArgumentParser(
+        prog="setup",
+        description="Set up minimax-chess in a local .venv on Linux, macOS, or Windows.",
+    )
+    parser.add_argument("--dev", action="store_true", help="also install dev/test tools (pytest, ruff, python-chess)")
+    parser.add_argument("--no-gui", action="store_true", help="skip installing pygame (terminal CLI only)")
+    parser.add_argument("--no-stockfish", action="store_true", help="skip downloading Stockfish for AI vs Stockfish")
+    parser.add_argument("--recreate", action="store_true", help="remove and rebuild .venv from scratch")
+    parser.add_argument("--run", action="store_true", help="launch the game immediately after setup finishes")
+    args = parser.parse_args(argv)
+
+    print(f"Setting up minimax-chess on {platform.system()} ({platform.machine()}) ...", flush=True)
+    uv = shutil.which("uv")
+    py = _create_venv(uv, recreate=args.recreate)
+    gui = not args.no_gui
+    stockfish = not args.no_stockfish
+    _install_dependencies(py, uv, gui=gui, dev=args.dev)
+    if stockfish:
+        _install_stockfish(recreate=args.recreate)
+    _verify(py, gui=gui, stockfish=stockfish)
+    _print_next_steps(py, gui=gui, dev=args.dev)
+
+    if args.run:
+        cmd = [str(py), str(ROOT / "main.py")] + (["--gui"] if gui else [])
+        print("\nLaunching game ...", flush=True)
+        return _run(cmd, check=False).returncode
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

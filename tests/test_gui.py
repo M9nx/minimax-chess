@@ -579,3 +579,80 @@ def test_a_stockfish_failure_stops_the_thinking_and_is_shown(fonts: gui._Fonts) 
 def test_the_new_menu_cards_are_not_cut_off(fonts: gui._Fonts) -> None:
     for label, note in gui.MODE_CARDS + gui.ELO_CARDS + gui.SIDE_CARDS:
         assert fonts.small.size(note)[0] <= 500 - 96, note     # _choose cards are 500 wide, 96 px go to the badge
+
+
+# ---- Neo pieces, layout additions, clocks, FEN/PGN export and visual helpers -----------------------------------
+def test_the_neo_set_ships_all_twelve_pngs_and_is_default() -> None:
+    assert gui.PIECE_STYLES[0] == "Neo"
+    names = {p.name for p in gui.NEO_PIECE_DIR.iterdir()}
+    assert {c + k + ".png" for c in "wb" for k in "kqrbnp"} <= names
+
+
+def test_missing_neo_pngs_fall_back_cleanly(fonts: gui._Fonts, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(gui, "NEO_PIECE_DIR", tmp_path)
+    big, small = gui._piece_sets(fonts, "Neo")
+    assert set(big) == set(small) == set("KQRBNPkqrbnp")
+
+
+def test_new_panel_and_moves_controls_fit_without_overlap() -> None:
+    panel_btns = [gui.BTN_UNDO, gui.BTN_RESIGN, gui.BTN_HINT, gui.BTN_FLIP,
+                  gui.BTN_NEW, gui.BTN_SOUND, gui.BTN_THEME, gui.BTN_PIECES]
+    for i, a in enumerate(panel_btns):
+        assert a.right <= gui.PANEL_X + gui.PANEL_W and a.bottom <= gui.HEIGHT
+        for b in panel_btns[i + 1:]:
+            assert not a.colliderect(b)
+    header_btns = [gui.BTN_FEN, gui.BTN_PGN, gui.BTN_HELP]
+    nav_btns = [gui.NAV_FIRST, gui.NAV_PREV, gui.NAV_NEXT, gui.NAV_LAST]
+    for group in (header_btns, nav_btns):
+        for i, a in enumerate(group):
+            assert gui.MOVES_RECT.contains(a)
+            for b in group[i + 1:]:
+                assert not a.colliderect(b)
+
+
+def test_format_clock_and_elapsed_clocks_follow_moves_and_undo() -> None:
+    assert gui.format_clock(0) == "0:00"
+    assert gui.format_clock(65.9) == "1:05"
+    assert gui.format_clock(3661) == "1:01:01"
+    board = new_board()
+    start = board.states[0]
+    board.clock_t0 = time.monotonic() - 12.0
+    assert board.clock_seconds(WHITE) >= 11.5
+    assert board.clock_seconds(BLACK) == 0.0
+    play(board, "e2e4", None)
+    assert board.clocks[WHITE] >= 11.5
+    board.apply(("state", start, None))   # undo restores clock snapshot
+    assert board.clocks[WHITE] == 0.0 and board.clocks[BLACK] == 0.0
+
+
+def test_export_fen_and_format_pgn() -> None:
+    from minimax_chess.core.types import Outcome
+    board = new_board()
+    assert gui.export_fen(board).startswith("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -")
+    play(board, "e2e4", None)
+    play(board, "e7e5", None)
+    assert " b " not in gui.export_fen(board)
+    board.set_view(1)
+    assert " b " in gui.export_fen(board)     # FEN matches the reviewed position
+    board.set_view(None)
+    assert "1. e4 e5 *" in gui.format_pgn(board)
+    board.apply(("outcome", Outcome(WHITE, "checkmate")))
+    assert '[Result "1-0"]' in gui.format_pgn(board)
+    assert gui.format_pgn(board).endswith("1. e4 e5 1-0")
+
+
+def test_check_glow_and_king_badges_render_cleanly(fonts: gui._Fonts) -> None:
+    from minimax_chess.core.types import Outcome
+    pygame.display.init()
+    glow = gui._check_glow()
+    assert glow.get_size() == (gui.SQ, gui.SQ)
+    board = new_board()
+    for uci in ("f2f3", "e7e5", "g2g4", "d8h4"):
+        play(board, uci, None)
+    board.apply(("outcome", Outcome(BLACK, "checkmate")))
+    board.modal_open = False      # player clicked "View board": badges should draw
+    screen = pygame.Surface((gui.WIDTH, gui.HEIGHT))
+    big, small = gui._piece_sets(fonts, "Neo")
+    gui._draw_board(screen, board, fonts, big, False)
+    gui._draw_panel(screen, board, fonts, "White vs Black", False, True, small)
+    assert screen.get_at(gui.BTN_PIECES.center)[:3] != (0, 0, 0)
