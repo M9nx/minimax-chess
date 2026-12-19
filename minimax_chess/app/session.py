@@ -12,14 +12,16 @@ from minimax_chess.core.types import WHITE, Color, Move, Outcome, State
 from minimax_chess.players.ai_player import AIPlayer
 from minimax_chess.players.base import Command, Player
 from minimax_chess.players.human import HumanPlayer
+from minimax_chess.players.stockfish_player import DEFAULT_ELO, StockfishPlayer
 
 
 class Mode(Enum):
-    """The three ways to play: who sits on each side."""
+    """The ways to play: who sits on each side. AI vs Stockfish needs an external Stockfish (GUI only)."""
 
     HUMAN_VS_AI = 1
     AI_VS_AI = 2
     HUMAN_VS_HUMAN = 3
+    AI_VS_STOCKFISH = 4
 
 
 class View(Protocol):
@@ -89,7 +91,7 @@ class GameSession:
         self.state = self.game.result(self.state, choice)  # choice came from actions or uci_to_move
         self.states.append(self.state)
         self.moves.append(choice)
-        if isinstance(player, AIPlayer) and player.last_result is not None:
+        if isinstance(player, (AIPlayer, StockfishPlayer)) and player.last_result is not None:
             self.view.show_search_info(player.name, player.last_result)
         self.view.show_state(self.game, self.state, choice)
         self.outcome = self.game.outcome(self.state)
@@ -116,7 +118,9 @@ class GameSession:
 def make_players(mode: Mode, level: Level, human_color: Color,
                  input_fn: Callable[[str], str] = input,
                  output_fn: Callable[[str], None] = print) -> tuple[Player, Player]:
-    """Return the (white, black) players for a mode."""
+    """Return the (white, black) players for a mode (AI vs Stockfish: use make_stockfish_players)."""
+    if mode is Mode.AI_VS_STOCKFISH:
+        raise ValueError("AI vs Stockfish players come from make_stockfish_players")
     if mode is Mode.HUMAN_VS_HUMAN:
         return (HumanPlayer("White", input_fn, output_fn), HumanPlayer("Black", input_fn, output_fn))
     if mode is Mode.AI_VS_AI:  # two separate AIPlayers, so they never share a transposition table
@@ -124,3 +128,17 @@ def make_players(mode: Mode, level: Level, human_color: Color,
     human = HumanPlayer("Human", input_fn, output_fn)
     ai = AIPlayer(level, "AI")
     return (human, ai) if human_color is WHITE else (ai, human)
+
+
+def make_stockfish_players(level: Level, ai_color: Color, elo: int = DEFAULT_ELO,
+                           movetime_ms: int | None = None, path: str | None = None) -> tuple[Player, Player]:
+    """Return the (white, black) players of AI vs Stockfish: our AI at level on ai_color, Stockfish at elo.
+
+    Stockfish gets as long per move as the level's time cap (Hard: 2 s, as in the report's rating) unless
+    movetime_ms is given. Starts the engine now, so a StockfishError (not found, cannot run) comes from here.
+    The caller owns the StockfishPlayer and must close() it when the game is over or left.
+    """
+    ms = movetime_ms if movetime_ms is not None else int(level.time_cap * 1000)
+    stockfish = StockfishPlayer(elo, ms, path=path)
+    ai = AIPlayer(level, "AI")
+    return (ai, stockfish) if ai_color is WHITE else (stockfish, ai)
