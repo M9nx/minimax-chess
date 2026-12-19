@@ -29,6 +29,7 @@ from minimax_chess.ai.levels import EASY, HARD, MEDIUM, Level
 from minimax_chess.ai.search import MATE, SearchResult, alphabeta_search
 from minimax_chess.ai.tt import TranspositionTable
 from minimax_chess.app.session import GameSession, Mode, make_players, make_stockfish_players
+from minimax_chess.core.fen import to_fen
 from minimax_chess.core.game import ChessGame
 from minimax_chess.core.types import (
     BLACK,
@@ -80,6 +81,17 @@ FLASH_SECONDS: Final[float] = 0.5                    # the red flash after an il
 SHADOW_PAD: Final[int] = 16
 
 MOVES_RECT: Final[pygame.Rect] = pygame.Rect(PANEL_X, 90, PANEL_W, 366)
+NAV_H: Final[int] = 38                               # height of the playback bar at the bottom of the moves card
+BTN_HELP: Final[pygame.Rect] = pygame.Rect(MOVES_RECT.right - 42, MOVES_RECT.y + 9, 28, 26)
+BTN_PGN: Final[pygame.Rect] = pygame.Rect(BTN_HELP.x - 54, MOVES_RECT.y + 9, 48, 26)
+BTN_FEN: Final[pygame.Rect] = pygame.Rect(BTN_PGN.x - 52, MOVES_RECT.y + 9, 46, 26)
+_NAV_GAP: Final[int] = 6
+_NAV_W: Final[int] = (MOVES_RECT.width - 24 - 3 * _NAV_GAP) // 4
+_NAV_Y: Final[int] = MOVES_RECT.bottom - NAV_H + 6
+NAV_FIRST: Final[pygame.Rect] = pygame.Rect(MOVES_RECT.x + 12, _NAV_Y, _NAV_W, 26)
+NAV_PREV: Final[pygame.Rect] = pygame.Rect(NAV_FIRST.right + _NAV_GAP, _NAV_Y, _NAV_W, 26)
+NAV_NEXT: Final[pygame.Rect] = pygame.Rect(NAV_PREV.right + _NAV_GAP, _NAV_Y, _NAV_W, 26)
+NAV_LAST: Final[pygame.Rect] = pygame.Rect(NAV_NEXT.right + _NAV_GAP, _NAV_Y, _NAV_W, 26)
 STATUS_RECT: Final[pygame.Rect] = pygame.Rect(PANEL_X, 468, PANEL_W, 118)
 BTN_W: Final[int] = (PANEL_W - 10) // 2
 BTN_UNDO: Final[pygame.Rect] = pygame.Rect(PANEL_X, 600, BTN_W, 50)
@@ -502,6 +514,8 @@ def _static_layer() -> pygame.Surface:
     _card(layer, MOVES_RECT, 12)
     _card(layer, STATUS_RECT, 12)
     pygame.draw.line(layer, BORDER, (MOVES_RECT.x + 16, MOVES_RECT.y + 44), (MOVES_RECT.right - 16, MOVES_RECT.y + 44))
+    nav_line_y = MOVES_RECT.bottom - NAV_H
+    pygame.draw.line(layer, BORDER, (MOVES_RECT.x + 16, nav_line_y), (MOVES_RECT.right - 16, nav_line_y))
     return layer
 
 
@@ -1262,6 +1276,48 @@ def format_clock(seconds: float) -> str:
     return f"{mins}:{secs:02d}"
 
 
+def export_fen(b: _Board) -> str:
+    """Return the 6-field FEN of the position currently on show (live or reviewed)."""
+    return to_fen(b.shown())
+
+
+def format_pgn(b: _Board) -> str:
+    """Return a clean PGN string for the game's move list and result."""
+    if b.outcome is None:
+        result = "*"
+    elif b.outcome.winner is WHITE:
+        result = "1-0"
+    elif b.outcome.winner is BLACK:
+        result = "0-1"
+    else:
+        result = "1/2-1/2"
+    headers = [
+        '[Event "Minimax Chess"]',
+        f'[White "{b.names[0]}"]',
+        f'[Black "{b.names[1]}"]',
+        f'[Result "{result}"]',
+    ]
+    tokens: list[str] = []
+    for i in range(0, len(b.moves), 2):
+        pair = f"{i // 2 + 1}. {b.moves[i]}"
+        if i + 1 < len(b.moves):
+            pair += f" {b.moves[i + 1]}"
+        tokens.append(pair)
+    tokens.append(result)
+    return "\n".join(headers) + "\n\n" + " ".join(tokens)
+
+
+def _copy_text(text: str) -> bool:
+    """Put text on the system clipboard through pygame.scrap if available; return True on success."""
+    try:
+        if not pygame.scrap.get_init():
+            pygame.scrap.init()
+        pygame.scrap.put(pygame.SCRAP_TEXT, text.encode("utf-8"))
+        return True
+    except pygame.error:
+        return False
+
+
 def _draw_king_badges(screen: pygame.Surface, b: _Board, fonts: _Fonts) -> None:
     """Draw compact Chess.com-style result badges on the kings after a finished game (when not under the modal)."""
     if b.outcome is None or b.modal_visible():
@@ -1463,6 +1519,7 @@ HELP_ROWS: Final[tuple[tuple[str, str], ...]] = (
     ("Left / Right, wheel", "step through the moves"),
     ("Home / End", "first position / back to the game"),
     ("U  /  R  /  I", "undo  /  resign (press twice)  /  hint"),
+    ("C  /  Shift+C", "copy FEN  /  copy PGN"),
     ("Space  /  D  /  S", "AI games: pause  /  delay  /  one step"),
     ("F  /  T  /  P  /  M", "flip  /  board  /  pieces  /  sound"),
     ("Enter  /  N", "after the game: rematch  /  new game"),
@@ -1640,8 +1697,8 @@ ROWS_TOP: Final[int] = 54    # where the first move row starts inside the moves 
 
 
 def _visible_rows() -> int:
-    """Return how many move rows fit in the moves card."""
-    return (MOVES_RECT.height - ROWS_TOP - 10) // ROW_H
+    """Return how many move rows fit in the moves card above the playback bar."""
+    return (MOVES_RECT.height - ROWS_TOP - NAV_H - 8) // ROW_H
 
 
 def _first_row(b: _Board) -> int:
@@ -1664,9 +1721,40 @@ def _move_cells(b: _Board) -> list[tuple[int, pygame.Rect]]:
     return cells
 
 
+def _mini_button(screen: pygame.Surface, font: pygame.font.Font, rect: pygame.Rect, label: str,
+                 enabled: bool = True) -> None:
+    """Draw a compact flat pill button inside a card header."""
+    hover = enabled and rect.collidepoint(pygame.mouse.get_pos())
+    fill = (74, 72, 68) if hover else (50, 49, 45) if enabled else (42, 41, 38)
+    pygame.draw.rect(screen, fill, rect, border_radius=6)
+    pygame.draw.rect(screen, GREEN if hover else BORDER, rect, 1, border_radius=6)
+    _text(screen, font, label, TEXT if hover else DIM if enabled else (96, 94, 90), rect.center, center=True)
+
+
+def _nav_button(screen: pygame.Surface, rect: pygame.Rect, kind: str, enabled: bool) -> None:
+    """Draw one playback icon button ("first", "prev", "next", "last") using crisp vector shapes."""
+    hover = enabled and rect.collidepoint(pygame.mouse.get_pos())
+    fill = (72, 70, 66) if hover else (48, 47, 43) if enabled else (41, 40, 37)
+    pygame.draw.rect(screen, fill, rect, border_radius=6)
+    if hover:
+        pygame.draw.rect(screen, BORDER, rect, 1, border_radius=6)
+    ink = TEXT if hover else DIM if enabled else (92, 90, 86)
+    cx, cy = rect.center
+    if kind == "first":
+        pygame.draw.rect(screen, ink, (cx - 7, cy - 6, 2, 12))
+        pygame.draw.polygon(screen, ink, [(cx - 3, cy), (cx + 6, cy - 6), (cx + 6, cy + 6)])
+    elif kind == "prev":
+        pygame.draw.polygon(screen, ink, [(cx - 5, cy), (cx + 5, cy - 6), (cx + 5, cy + 6)])
+    elif kind == "next":
+        pygame.draw.polygon(screen, ink, [(cx + 5, cy), (cx - 5, cy - 6), (cx - 5, cy + 6)])
+    elif kind == "last":
+        pygame.draw.polygon(screen, ink, [(cx + 3, cy), (cx - 6, cy - 6), (cx - 6, cy + 6)])
+        pygame.draw.rect(screen, ink, (cx + 5, cy - 6, 2, 12))
+
+
 def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, waiting: bool, sound_on: bool,
                 small: dict[str, pygame.Surface] | None = None) -> None:
-    """Draw the right-hand panel: heading, move list, status card and the buttons."""
+    """Draw the right-hand panel: heading, move list, playback bar, status card and the buttons."""
     lines, title_font = _title_lines(fonts, title)
     top = 8 if len(lines) == 2 else 16
     line_h = title_font.get_height() + 2
@@ -1676,12 +1764,14 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
         "U undo  ·  R resign  ·  F flip  ·  P pieces"
     _text(screen, fonts.caption, keys, MUTED, (PANEL_X, 54 if len(lines) == 1 else top + 2 * line_h + 2), width=PANEL_W)
     _overline(screen, fonts.label, "Moves", DIM, (MOVES_RECT.x + 18, MOVES_RECT.y + 15))
-    hint = fonts.caption.render("click or use ← → to review", True, MUTED)
-    screen.blit(hint, (MOVES_RECT.right - hint.get_width() - 18, MOVES_RECT.y + 14))
+    _mini_button(screen, fonts.label, BTN_FEN, "FEN", enabled=True)
+    _mini_button(screen, fonts.label, BTN_PGN, "PGN", enabled=bool(b.moves))
+    _mini_button(screen, fonts.label, BTN_HELP, "?", enabled=True)
     current = len(b.moves) - 1 if b.view is None else b.view - 1   # index of the move on show
     first, rows = _first_row(b), (len(b.moves) + 1) // 2
     if not b.moves:
-        _text(screen, fonts.small, "No moves yet", MUTED, (MOVES_RECT.centerx, MOVES_RECT.centery + 14), center=True)
+        _text(screen, fonts.small, "No moves yet", MUTED,
+              (MOVES_RECT.centerx, MOVES_RECT.y + (MOVES_RECT.height - NAV_H + 44) // 2), center=True)
     for r in range(first, min(rows, first + _visible_rows())):
         y = MOVES_RECT.y + ROWS_TOP + (r - first) * ROW_H
         if r % 2 == 0:
@@ -1700,6 +1790,12 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
         thumb_h = max(20, int(track.height * _visible_rows() / rows))
         thumb_y = track.y + int((track.height - thumb_h) * first / max(1, rows - _visible_rows()))
         pygame.draw.rect(screen, DIM, (track.x, thumb_y, 4, thumb_h), border_radius=2)
+    can_back = bool(b.moves) and b.view != 0
+    can_fwd = b.view is not None
+    _nav_button(screen, NAV_FIRST, "first", can_back)
+    _nav_button(screen, NAV_PREV, "prev", can_back)
+    _nav_button(screen, NAV_NEXT, "next", can_fwd)
+    _nav_button(screen, NAV_LAST, "last", can_fwd)
     check = b.outcome is None and b.view is None and b.game.in_check(b.state)
     if b.view is not None:
         status, colour, stripe = f"Reviewing {b.view} / {len(b.moves)}", AMBER, AMBER
@@ -1771,6 +1867,13 @@ def _draw_panel(screen: pygame.Surface, b: _Board, fonts: _Fonts, title: str, wa
         screen.blit(icon, icon.get_rect(center=BTN_PIECES.center))
     else:
         _text(screen, fonts.bold, "♞" if fonts.has_glyphs else "N", TEXT, BTN_PIECES.center, center=True)
+    _tooltip(screen, fonts, BTN_FEN, "Copy position FEN  (C)")
+    _tooltip(screen, fonts, BTN_PGN, "Copy game PGN  (Shift+C)")
+    _tooltip(screen, fonts, BTN_HELP, "Controls  (H)")
+    _tooltip(screen, fonts, NAV_FIRST, "Start  (Home)")
+    _tooltip(screen, fonts, NAV_PREV, "Previous move  (←)")
+    _tooltip(screen, fonts, NAV_NEXT, "Next move  (→)")
+    _tooltip(screen, fonts, NAV_LAST, "Live position  (End)")
     _tooltip(screen, fonts, BTN_SOUND, f"Sound {'on' if sound_on else 'off'}  (M)")
     _tooltip(screen, fonts, BTN_THEME, f"Board: {THEMES[b.prefs.theme][0]}  (T)")
     _tooltip(screen, fonts, BTN_PIECES, f"Pieces: {PIECE_STYLES[b.prefs.pieces]}  (P)")
@@ -2019,6 +2122,18 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         big, small = _piece_sets(fonts, PIECE_STYLES[prefs.pieces])
         tiny = _tiny_set(small)
 
+    def copy_fen() -> None:
+        """Copy the FEN of the position on show to the clipboard and report it in the status card."""
+        ok = _copy_text(export_fen(board))
+        board.message = "FEN copied to clipboard" if ok else "Clipboard unavailable"
+
+    def copy_pgn() -> None:
+        """Copy the game's PGN to the clipboard and report it in the status card."""
+        if not board.moves:
+            return
+        ok = _copy_text(format_pgn(board))
+        board.message = "PGN copied to clipboard" if ok else "Clipboard unavailable"
+
     def toggle_pause() -> None:
         """Pause or resume AI vs AI while keeping the active clock accurate."""
         if pace is None:
@@ -2067,6 +2182,11 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                     cycle_pieces()
                 elif ev.key == pygame.K_t:
                     board.prefs.theme = (board.prefs.theme + 1) % len(THEMES)
+                elif ev.key == pygame.K_c:
+                    if ev.mod & pygame.KMOD_SHIFT:
+                        copy_pgn()
+                    else:
+                        copy_fen()
                 elif ev.key == pygame.K_LEFT:
                     board.step(-1)
                 elif ev.key == pygame.K_RIGHT:
@@ -2115,6 +2235,21 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
                 cell = next((i for i, r in _move_cells(board) if r.collidepoint(ev.pos)), None)
                 if cell is not None:
                     board.set_view(cell + 1)
+                elif BTN_HELP.collidepoint(ev.pos):
+                    board.help_open = True
+                    board.drag = None
+                elif BTN_FEN.collidepoint(ev.pos):
+                    copy_fen()
+                elif BTN_PGN.collidepoint(ev.pos):
+                    copy_pgn()
+                elif NAV_FIRST.collidepoint(ev.pos) and board.moves:
+                    board.set_view(0)
+                elif NAV_PREV.collidepoint(ev.pos) and board.moves:
+                    board.step(-1)
+                elif NAV_NEXT.collidepoint(ev.pos) and board.view is not None:
+                    board.step(1)
+                elif NAV_LAST.collidepoint(ev.pos) and board.view is not None:
+                    board.set_view(None)
                 elif BTN_SOUND.collidepoint(ev.pos):
                     sounds.toggle()
                 elif BTN_THEME.collidepoint(ev.pos):
@@ -2200,7 +2335,8 @@ def _play_game(screen: pygame.Surface, clock: pygame.time.Clock, game: ChessGame
         hand = board.drag is not None or any(
             r.collidepoint(mouse) for r in ((MODAL_REMATCH, MODAL_NEW, MODAL_CLOSE) if board.modal_visible()
                                             else (BTN_UNDO, BTN_RESIGN, BTN_HINT, BTN_FLIP, BTN_SOUND, BTN_NEW,
-                                                  BTN_THEME, BTN_PIECES))) or any(
+                                                  BTN_THEME, BTN_PIECES, BTN_FEN, BTN_PGN, BTN_HELP,
+                                                  NAV_FIRST, NAV_PREV, NAV_NEXT, NAV_LAST))) or any(
             r.collidepoint(mouse) for _, r in _move_cells(board))
         if not hand and waiting_now and board.outcome is None and over_square is not None:
             hand = (any(m.from_sq == over_square for m in board.legal)
